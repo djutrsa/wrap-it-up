@@ -1,20 +1,20 @@
 # Wrap It Up
 
-**Save your place when your brain quits.**
+**One click saves your place in an AI coding session. One click brings you back.**
 
-You're deep in a coding session with an AI assistant. Then a meeting, the end of the day, or plain mental fatigue pulls you away — and the next time you sit down you're staring at a half-finished mess thinking *…what was I even doing?*
+When you step away from a Claude Code or Kiro session, git keeps your *files* — but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI, saved as plain markdown on your machine.
 
-Wrap It Up fixes that. One click writes a short, trustworthy note of **where you were** — so you can walk away guilt-free and pick it right back up in about ten seconds.
+## Try it in 10 seconds
 
-> Auto-save and git keep your *files*. They don't keep the *story* — what you changed, what's working, what's broken, and what to do next. **Wrap It Up keeps the story.**
+```bash
+npx wrap-it-up
+```
+
+A small floating widget appears, already watching your current folder — no install, on macOS / Windows / Linux. Click **Wrap it up** when you stop. Click **Where was I?** when you're back: your note reopens and the paste-ready prompt is already on your clipboard.
 
 *Early and experimental. Runs on your machine. No tracking by default.*
 
----
-
-## What you get
-
-Click **Wrap it up**, and you get a tidy little note with:
+## What's in the note
 
 - **▶ Here's where to pick up** — your one next move, in plain language
 - **A paste-ready prompt** you can hand straight back to your AI to keep going
@@ -46,22 +46,6 @@ It only tells you things it actually saw. When it isn't sure, it *says so* — a
 - **Telemetry is off by default.** There's an optional "Share anonymous usage data" toggle; turn it on and it sends only anonymous metadata — your 👍/👎 rating and version numbers, **never your code, prompts, or the wrap text**.
 - The only things that ever leave your computer: the optional, consented AI request that polishes the wording (skippable — the plain version always works), and, **only if you opt in**, the anonymous usage metadata above. Nothing else.
 
-## How it works — and why
-
-A few deliberate choices under the hood:
-
-- **It watches as you go; it doesn't reconstruct at the last second.** A lightweight recorder logs what actually happens — edits, errors that appear and clear, command results — and grounds the note in that. The **desktop widget** is the fuller experience: **with your okay, it also reads your AI session's transcript — a local file on your machine, never a running app** — so the note knows what you were *trying* to do — whether you code in **Claude Code** or **Kiro** (CLI or IDE). The in-editor button is lighter — it reads only editor evidence, not your AI chat. Either way, the **truth** comes from what actually happened, so it can't claim something the work doesn't back up. No signal? It says "Unknown" instead of bluffing — an honest blank beats a confident wrong turn.
-- **The button waits; it never guesses you're back.** Wrapping up sets a quiet marker, and "Where was I?" lights up beside it — there's no fragile "are they back yet?" detection to get wrong. The marker clears only when *you* act (pick it up, wrap again, or dismiss), never on a stray keystroke — because mis-guessing "was that a real edit?" is exactly how a safety net vanishes at the worst moment. ("Where was I?" also stays hidden until there's actually something to return to.)
-- **The truth comes from artifacts, not vibes.** Status and "what works / what broke" are grounded in real captured signals — a passed or failed run, an error that appeared or cleared, a diff hunk — so the note can't claim something the work doesn't back up.
-
-## Try it in 10 seconds
-
-```bash
-npx wrap-it-up
-```
-
-Run it from any project folder and the real widget appears, already watching that folder — no install, on macOS / Windows / Linux (the widget's first run downloads its runtime; the headless commands below never do). Ready for the always-on version? Install the desktop app below.
-
 ## On a remote dev box (SSH)
 
 Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there — where your repo and your AI session's transcript actually live. No display needed, nothing heavy downloaded. One command does the right thing:
@@ -88,16 +72,13 @@ Using VS Code over Remote-SSH? The in-editor button runs on the remote host too 
 
 **And your laptop widget can watch that box.** Right-click the widget (or its tray icon) → **Add remote project (SSH)…**, give it `user@devbox:/path/to/repo`, and the Wrap button now reaches over your own SSH keys, wraps on the devbox, and brings just the note home — "Where was I?" works before you've even SSH'd back in. It never stores a password, and if the box is unreachable it says *couldn't reach* honestly instead of showing you something stale.
 
-## Run it from source
+## How it works — and why
 
-```bash
-npm install
-npm run dev
-```
+A few deliberate choices under the hood:
 
-`npm run dev` builds the engine, watches it for changes, and launches the **desktop widget** (the main surface). Right-click the widget — or its tray icon — to choose which project it watches (it also asks the first time you wrap). Your notes land in a local `.wrap-it-up/` folder.
-
-Prefer the in-editor button? Open the folder in VS Code / Cursor and press **F5**, then click **Wrap it up**.
+- **It watches as you go; it doesn't reconstruct at the last second.** A lightweight recorder logs what actually happens — edits, errors that appear and clear, command results — and grounds the note in that. The **desktop widget** is the fuller experience: **with your okay, it also reads your AI session's transcript — a local file on your machine, never a running app** — so the note knows what you were *trying* to do — whether you code in **Claude Code** or **Kiro** (CLI or IDE). The in-editor button is lighter — it reads only editor evidence, not your AI chat.
+- **The button waits; it never guesses you're back.** Wrapping up sets a quiet marker, and "Where was I?" lights up beside it — there's no fragile "are they back yet?" detection to get wrong. The marker clears only when *you* act (pick it up, wrap again, or dismiss), never on a stray keystroke — because mis-guessing "was that a real edit?" is exactly how a safety net vanishes at the worst moment. ("Where was I?" also stays hidden until there's actually something to return to.)
+- **The truth comes from artifacts, not vibes.** Status and "what works / what broke" are grounded in real captured signals — a passed or failed run, an error that appeared or cleared, a diff hunk — so the note can't claim something the work doesn't back up. No signal? It says "Unknown" instead of bluffing — an honest blank beats a confident wrong turn.
 
 ## Install it as a real app
 
@@ -118,6 +99,17 @@ These builds aren't code-signed yet, so your OS warns you once on first run:
 
 - **Windows:** *"Windows protected your PC"* → **More info → Run anyway**.
 - **macOS:** right-click the app → **Open → Open** (or *System Settings → Privacy & Security → Open Anyway*). If it's flagged as "damaged," clear the download flag once: `xattr -dr com.apple.quarantine "/Applications/Wrap It Up.app"`.
+
+## Run it from source
+
+```bash
+npm install
+npm run dev
+```
+
+`npm run dev` builds the engine, watches it for changes, and launches the **desktop widget** (the main surface). Right-click the widget — or its tray icon — to choose which project it watches (it also asks the first time you wrap). Your notes land in a local `.wrap-it-up/` folder.
+
+Prefer the in-editor button? Open the folder in VS Code / Cursor and press **F5**, then click **Wrap it up**.
 
 ## License
 
