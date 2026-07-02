@@ -87,7 +87,9 @@ const sh = (cmd, cwd) => execSync(cmd, { cwd, stdio: "ignore" });
   // when a stored key exists and the CLI is absent) must drive the API path. With a dummy key + the CLI
   // disabled, the local wrap is still written and enrichment is attempted then fails gracefully — proving
   // the key path is reached, WITHOUT spending real tokens or touching the user's `claude` CLI.
-  const keyEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1", ANTHROPIC_API_KEY: "sk-ant-dummy-INVALID", WRAPITUP_NO_CLI: "1" };
+  // WRAPITUP_NO_KIRO too: on a machine with Kiro installed, the chain would otherwise fall through
+  // to a REAL kiro-cli enrichment on the user's login — spending tokens and masking the API failure.
+  const keyEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1", ANTHROPIC_API_KEY: "sk-ant-dummy-INVALID", WRAPITUP_NO_CLI: "1", WRAPITUP_NO_KIRO: "1" };
   delete keyEnv.WRAPITUP_NO_LLM;
   const keyRes = await new Promise((resolve) => {
     let out = "";

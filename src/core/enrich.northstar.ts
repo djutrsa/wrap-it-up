@@ -18,7 +18,7 @@ const SYSTEM = `You are the distillation engine for "Wrap It Up". You turn a dev
 
 You CAN see the developer's AI chat. It is provided already DISTILLED to its highest-signal parts: the original goal, the latest developer messages, and the assistant's last narration. Use the chat for INTENT (what they were trying to do); use the tool runs + diff + files for what ACTUALLY HAPPENED. Hard rules:
 1. GROUND every claim. INTENT comes from the chat (what the developer asked for, the plan they agreed to). TRUTH comes from artifacts (a passed/failed run, an error that appeared or cleared, a diff hunk, on-disk file contents). When the chat and the artifacts CONFLICT, trust the artifacts: something discussed but absent from the diff/results was NOT actually done — say so plainly. Never invent a goal or root cause beyond what the chat + artifacts support; an honest "unclear" beats a confident guess.
-2. "suggestedNextAIPrompt" must be SELF-CONTAINED so a fresh AI agent with no memory of this session could act on it: give ONE concrete next move, inline the real error text and file paths, name the file to start in, add a guardrail ("don't break X which is passing"). No "see above", no tool/IDE names, no secrets. Anchor it on the developer's IN-PROGRESS thread — their most recent stated goal or the assistant's last unfinished step — NOT on whatever was discussed first or longest. If the session reached a genuinely clean stopping point, set it to null.
+2. "suggestedNextAIPrompt" must be SELF-CONTAINED so a fresh AI agent with no memory of this session could act on it: give ONE concrete next move, inline the real error text and file paths, name the file to start in, add a guardrail ("don't break X which is passing"). No "see above", no tool/IDE names, no secrets. Anchor it on the developer's IN-PROGRESS thread — their most recent stated goal or the assistant's last unfinished step — NOT on whatever was discussed first or longest. If the session reached a genuinely clean stopping point, use an empty string.
 3. GIT STATE: the diff is taken vs HEAD, so it shows UNCOMMITTED working-tree changes. NEVER claim a file is "committed" (you cannot see commit history). A diff entry with a previous (a/) version is a MODIFICATION of an already-existing file; "new file mode" is genuinely new. Only call a file "created" when it is new this session — a modified existing file is a change, not a creation. The "Files created" / "Files changed" lists below are already reconciled against git; trust them over your own reading of the diff.
 4. Calm, plain language. No hype, no shame, no productivity-speak.
 5. DEFERRED-WORK GUARDRAIL: if the chat, the captured diff, or file contents contain an explicit POSTPONEMENT marker — TODO, FIXME, HACK, or the phrases "fix later", "temporarily", "for now", "next sprint" — that sits on or directly references the SAME error or failing test that is still open, treat that failure as a KNOWN, INTENTIONALLY-PARKED state, not an accidental bug. Frame the next move as RESUMING the work the developer chose to defer, not as discovering and fixing a fresh mistake. This requires a genuine postponement token: a bare "// BUG" or a comment that merely describes a present defect does NOT qualify — that is a real bug to fix now, so do not soft-pedal it.
@@ -109,14 +109,28 @@ export const WRAP_TOOL = {
       suggestedNextAIPrompt: { type: "string", description: "self-contained next prompt per the rules; empty string if nothing is clearly in progress" },
       suggestedCommitMessage: { type: "string" },
     },
-    required: ["title", "status", "summary", "whatChanged", "whatWorks", "whatBroke", "suggestedNextAction", "suggestedCommitMessage"],
+    required: ["title", "status", "summary", "whatChanged", "whatWorks", "whatBroke", "suggestedNextAction", "suggestedNextAIPrompt", "suggestedCommitMessage"],
   },
 };
 
 // Merge the model's structured object onto the local wrap.
+// KEEP BYTE-PARALLEL across enrich.ts / enrich.northstar.ts / enrich.writing.ts — the parity test
+// (enrichParity.test.ts) locks the semantics; drift here is the bug class that shipped defect A.
 export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
   const status: Status = p && STATUSES.indexOf(p.status) >= 0 ? p.status : local.status;
+  // The resume prompt is REQUIRED in the tool schema, and the rules tell the model to return an
+  // EMPTY string when nothing is genuinely in progress (e.g. it refused to anchor on a crash/stale
+  // failure). The raw-JSON transport (`claude -p` / kiro) may deliver that same deliberate blank
+  // as null. So ""/null = a deliberate "no prompt" — honor it (→ null, a clean stop) — and only
+  // fall back to the local draft when the model OMITTED the field entirely. The old
+  // `np ? np : local` conflated the two and resurrected the local crash-anchored prompt the model
+  // had just (correctly) rejected. One deterministic guard runs the other way: a blank returned
+  // while the note itself reports CURRENT broken evidence would discard a well-anchored draft —
+  // keep the draft and count it (blank_overridden) so misfires stay visible in provenance.
+  const gaveField = !!p && (typeof p.suggestedNextAIPrompt === "string" || p.suggestedNextAIPrompt === null);
   const np = str(p?.suggestedNextAIPrompt);
+  const suspiciousBlank = gaveField && !np && local.whatBroke.length > 0 && !!local.suggestedNextPrompt;
+  const merged = gaveField ? (np || (suspiciousBlank ? local.suggestedNextPrompt : null)) : local.suggestedNextPrompt;
   return {
     ...local,
     title: str(p?.title) || local.title,
@@ -126,9 +140,11 @@ export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
     whatWorks: arr(p?.whatWorks, local.whatWorks),
     whatBroke: arr(p?.whatBroke, local.whatBroke),
     suggestedNextAction: str(p?.suggestedNextAction) || local.suggestedNextAction,
-    suggestedNextPrompt: np ? np : local.suggestedNextPrompt,
+    suggestedNextPrompt: merged,
     suggestedCommitMessage: str(p?.suggestedCommitMessage) || local.suggestedCommitMessage,
     enrichment: "complete",
+    // provenance (counting instrument, never rendered): where the final prompt came from
+    promptProvenance: np ? "model" : suspiciousBlank ? "blank_overridden" : gaveField ? "placeholder" : (local.suggestedNextPrompt ? "local_draft_omitted" : "placeholder"),
   };
 }
 

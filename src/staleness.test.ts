@@ -3,7 +3,9 @@
 //   (A) reduce.ts marks a failed run STALE when a later successful run superseded it; wrap.ts then
 //       refuses to let a stale failure drive status / the "what broke" list / the next step.
 //   (B) enrich.ts honors the model's EMPTY resume prompt (a deliberate "nothing in progress")
-//       instead of falling back to the local crash-anchored draft.
+//       instead of falling back to the local crash-anchored draft — unless the note itself holds
+//       CURRENT broken evidence, where a blank is a suspected misfire and the draft survives
+//       (the spurious-blank guard; full merge matrix in enrichParity.test.ts).
 // Self-contained, no network. Run via `npm test`.
 
 import * as assert from "assert";
@@ -87,10 +89,36 @@ check("a current failure DOES drive status + the resume prompt", () => {
   assert.ok(/npm test/.test(curWrap.suggestedNextPrompt || ""), "current failure failed to anchor the prompt");
 });
 
+// ---- Slice-3 tightening: a read-only inspection pass must NOT supersede a failure ----
+// (Registered in wrapitup-notes/REBASELINE-blindfire.md: `git status` & co. prove nothing about
+//  code health, so a green one after a red `npm test` must not mark the failure stale.)
+const inspected: WrapEvent[] = [
+  { t: 1000, kind: "shell.exec", cmd: "npm test", exitCode: 1, outTail: "1 failing" },
+  { t: 2000, kind: "shell.exec", cmd: "git status --short", exitCode: 0, outTail: "" },
+];
+check("a passing read-only command (git status) does NOT supersede the failure", () => {
+  const fr = ctxFrom(inspected).derived.failedRuns.find((r) => r.cmd === "npm test");
+  assert.ok(fr, "failed run missing");
+  assert.ok(!fr!.stale, "failure wrongly superseded by an inspection command");
+});
+check("a passing build/test DOES still supersede (slice-3 sanity)", () => {
+  const ev: WrapEvent[] = [
+    { t: 1000, kind: "shell.exec", cmd: "npm test", exitCode: 1, outTail: "1 failing" },
+    { t: 2000, kind: "shell.exec", cmd: "node --check main.js", exitCode: 0, outTail: "ok" },
+  ];
+  const fr = ctxFrom(ev).derived.failedRuns.find((r) => r.cmd === "npm test");
+  assert.ok(fr && fr.stale === true, "real pass failed to supersede");
+});
+
 // ---- Layer B: enrich honors an EMPTY model prompt; only a MISSING field falls back ----
-check("empty model prompt → honored as 'no prompt' (null), NOT the local crash draft", () => {
-  const out = applyEnrichmentObj(curWrap, { status: "Working", whatBroke: [], suggestedNextAIPrompt: "" });
+check("empty model prompt on a clean wrap → honored as 'no prompt' (null), NOT the crash draft", () => {
+  assert.strictEqual(staleWrap.whatBroke.length, 0, "precondition: no current broken evidence");
+  const out = applyEnrichmentObj(staleWrap, { status: "Working", whatBroke: [], suggestedNextAIPrompt: "" });
   assert.strictEqual(out.suggestedNextPrompt, null);
+});
+check("empty model prompt while the failure is CURRENT → suspicious: the draft survives", () => {
+  const out = applyEnrichmentObj(curWrap, { status: "Working", whatBroke: [], suggestedNextAIPrompt: "" });
+  assert.strictEqual(out.suggestedNextPrompt, curWrap.suggestedNextPrompt);
 });
 check("a real model prompt is used verbatim", () => {
   const out = applyEnrichmentObj(curWrap, { suggestedNextAIPrompt: "Open app.js and finish the parser." });

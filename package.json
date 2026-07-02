@@ -19,6 +19,9 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "extensionKind": [
+    "workspace"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
@@ -77,8 +80,9 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "selftest": "node ./out/selftest.js",
-    "test": "tsc -p ./ && node ./out/kiro.test.js && node ./out/kiroIde.test.js && node ./out/kiroModel.test.js && node ./out/staleness.test.js",
+    "test": "tsc -p ./ && node ./out/kiro.test.js && node ./out/kiroIde.test.js && node ./out/kiroModel.test.js && node ./out/staleness.test.js && node ./out/claudeCode.test.js && node ./out/hooks.test.js && node ./out/enrichParity.test.js && node ./out/selftest.js --check",
     "npx:smoke": "node widget-lookfeel/desktop-widget/npx-smoke.js",
+    "smoke:remote": "node widget-lookfeel/desktop-widget/remote-smoke.js",
     "start": "electron widget-lookfeel/desktop-widget/main.js",
     "build": "tsc -p .",
     "dev": "concurrently -k -n tsc,app \"tsc -w -p .\" \"electron widget-lookfeel/desktop-widget/main.js\"",

@@ -2,7 +2,15 @@
 // Feeds a synthetic event log through reduce -> buildLocalWrap -> render and prints
 // the wrap-up. Exercises the grounding: errors appeared then cleared (fix), a
 // passing run, and a failing run that should drive the next action.
+//
+// BYTE-STABILITY GATE: `--check` diffs the output against the committed golden
+// (src/selftest.golden.md) and exits 1 on ANY byte difference — the coding path's
+// byte-stability is load-bearing for the eval, so drift must be red, not remembered.
+// A DELIBERATE engine-output change re-pins via `--pin` and commits the golden diff
+// in the SAME commit as the code that caused it (that commit IS the re-baseline act).
 
+import * as fs from "fs";
+import * as path from "path";
 import { WrapEvent, SessionContext } from "./core/types";
 import { reduceEvents } from "./core/reduce";
 import { buildLocalWrap, renderWrapMarkdown } from "./core/wrap";
@@ -30,4 +38,29 @@ const ctx: SessionContext = {
   span: { start: events[0].t, end: events[events.length - 1].t },
 };
 
-console.log(renderWrapMarkdown(buildLocalWrap(ctx), ctx));
+const output = renderWrapMarkdown(buildLocalWrap(ctx), ctx);
+const GOLDEN = path.join(__dirname, "..", "src", "selftest.golden.md");
+const norm = (s: string) => s.replace(/\r\n/g, "\n");
+
+if (process.argv.includes("--pin")) {
+  fs.writeFileSync(GOLDEN, output, "utf8");
+  console.log("selftest --pin: golden re-pinned at " + GOLDEN + " — review + commit the diff with the code that caused it.");
+} else if (process.argv.includes("--check")) {
+  let golden = "";
+  try { golden = fs.readFileSync(GOLDEN, "utf8"); } catch {
+    console.error("selftest --check: no committed golden at " + GOLDEN + " — run `node out/selftest.js --pin` once and commit it.");
+    process.exit(1);
+  }
+  if (norm(golden) !== norm(output)) {
+    const g = norm(golden).split("\n"), o = norm(output).split("\n");
+    console.error("selftest --check: OUTPUT DRIFTED from the committed golden (coding-path byte-stability is load-bearing).");
+    for (let i = 0; i < Math.max(g.length, o.length); i++) {
+      if (g[i] !== o[i]) console.error(`  line ${i + 1}:\n    golden: ${g[i] ?? "(missing)"}\n    actual: ${o[i] ?? "(missing)"}`);
+    }
+    console.error("If this change is DELIBERATE, re-pin with `node out/selftest.js --pin` and commit the golden in the same commit.");
+    process.exit(1);
+  }
+  console.log("selftest --check: output matches the committed golden (coding path byte-stable).");
+} else {
+  console.log(output);
+}

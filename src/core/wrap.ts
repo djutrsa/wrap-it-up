@@ -8,7 +8,29 @@ import { clip, redact } from "./redact";
 import { MARKER_DENSE_BASENAME } from "./scanDocs";
 
 const base = (uri: string) => uri.split(/[\\/]/).pop() || uri;
-const lastLine = (s: string) => (s || "").split("\n").filter((l) => l.trim()).pop() || "";
+
+// The line a note QUOTES from a failed run's output. The old anchor took whatever line came
+// LAST — usually a stack frame ("at Object.<anonymous> (…)"), sometimes the Node banner —
+// instead of the line that says WHAT failed. Scan bottom-up (the final verdict sits low),
+// skip quote-noise (stack frames, banners, ruler/ellipsis fragments), take the first
+// error-shaped line; fall back to the last non-noise line, then the raw last line — a failed
+// run is never left unquoted.
+const QUOTE_NOISE = /^(at\s|Node\.js v\d|[.…·\-=~_*]+$)/;
+const ERROR_SHAPED = /(error|fail(ed|ing|ure)?|expect(ed)?|assert|exception|cannot|can't|unable|missing|not found|no such|undefined|timeout|refused|denied|invalid|panic|fatal)/i;
+function errorLine(s: string): string {
+  const lines = (s || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const clean = lines.filter((l) => !QUOTE_NOISE.test(l));
+  for (let i = clean.length - 1; i >= 0; i--) if (ERROR_SHAPED.test(clean[i])) return clean[i];
+  return clean.pop() || lines.pop() || "";
+}
+
+// Version of the anchor/merge logic that produced a wrap. Written into every note as a
+// `<!-- wiu-anchor: aN -->` marker (like wiu-model) so before/after cohorts stay identifiable in
+// the local ledgers forever. Bump on ANY change to prompt anchoring or merge semantics:
+//   a1 = pre-fix baseline (resurrection + naive anchor live)
+//   a2 = merge parity: deliberate blank honored, prompt REQUIRED, blank_overridden guard
+//   a3 = anchor redesign: quote the error-shaped line, never a stack frame/banner
+export const ANCHOR_VERSION = "a3";
 
 // AI/agent & editor CLIs whose failures are almost always incidental environment noise
 // (a crashed assistant invocation, a permissions hiccup) — NOT the developer's task. A
@@ -42,7 +64,7 @@ export function buildLocalWrap(ctx: SessionContext): WrapUp {
   // Skip STALE failures: a command that failed earlier but was superseded by later successful work
   // is not the current broken state — listing it here would contradict the status badge. It stays in
   // capturedContext.runOutput below for the full, honest run record.
-  for (const r of d.failedRuns.filter((r) => !r.stale).slice(0, 5)) whatBroke.push(`\`${r.cmd}\` failed (exit ${r.exitCode})${r.outTail ? `: ${redact(lastLine(r.outTail)).slice(0, 160)}` : ""}`);
+  for (const r of d.failedRuns.filter((r) => !r.stale).slice(0, 5)) whatBroke.push(`\`${r.cmd}\` failed (exit ${r.exitCode})${r.outTail ? `: ${redact(errorLine(r.outTail)).slice(0, 160)}` : ""}`);
 
   const { nextAction, nextPrompt } = nextSteps(ctx, d, top);
 
@@ -213,7 +235,7 @@ function nextSteps(ctx: SessionContext, d: Derived, top: string[]): { nextAction
   const realFailures = d.failedRuns.filter((r) => !isAgentCmd(r.cmd) && !r.stale);
   if (realFailures.length) {
     const r = realFailures[0];
-    const line = redact(lastLine(r.outTail));
+    const line = redact(errorLine(r.outTail));
     return {
       nextAction: `Re-run \`${r.cmd}\` and fix the failure${line ? `: ${line.slice(0, 160)}` : ""}.`,
       nextPrompt: `\`${r.cmd}\` is failing with exit ${r.exitCode}${line ? `: "${clip(line, 200, 0)}"` : ""}. ${top.length ? `The active files this session were ${top.slice(0, 3).join(", ")}. ` : ""}Find the cause and fix it, then re-run \`${r.cmd}\` to confirm it passes. Don't change unrelated passing code.`,

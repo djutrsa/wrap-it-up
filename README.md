@@ -60,7 +60,33 @@ A few deliberate choices under the hood:
 npx wrap-it-up
 ```
 
-Run it from any project folder and the real widget appears, already watching that folder — no install, on macOS / Windows / Linux (the first run downloads the runtime). Ready for the always-on version? Install the desktop app below.
+Run it from any project folder and the real widget appears, already watching that folder — no install, on macOS / Windows / Linux (the widget's first run downloads its runtime; the headless commands below never do). Ready for the always-on version? Install the desktop app below.
+
+## On a remote dev box (SSH)
+
+Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there — where your repo and your AI session's transcript actually live. No display needed, nothing heavy downloaded. One command does the right thing:
+
+```bash
+npx wrap-it-up         # no screen? wraps this folder right now, shows your note,
+                       # and offers to make it automatic (one y/N, exact change shown first)
+npx wrap-it-up wrap    # just wrap: → .wrap-it-up/wrapups/<timestamp>.md
+npx wrap-it-up show    # prints your latest note
+```
+
+Want the loop to close itself? Install the hand-off hooks once per project:
+
+```bash
+npm i -g wrap-it-up                     # hooks call `wrap-it-up` by name, so install it globally first
+wrap-it-up hooks install                # Claude Code: end a session → a wrap is saved;
+                                        #              start one → it opens with your latest hand-off
+wrap-it-up hooks install --agent kiro   # Kiro: keeps a small steering file carrying your latest hand-off
+```
+
+It shows you the exact change before writing anything and asks first; `wrap-it-up hooks uninstall` removes exactly what it added. The AI-polished wording works through your existing `claude` login, an `ANTHROPIC_API_KEY`, or your Kiro login — and without any of those you still get the plain, grounded note.
+
+Using VS Code over Remote-SSH? The in-editor button runs on the remote host too (it's a workspace extension), so the recorder, your repo, and your notes stay together on the box.
+
+**And your laptop widget can watch that box.** Right-click the widget (or its tray icon) → **Add remote project (SSH)…**, give it `user@devbox:/path/to/repo`, and the Wrap button now reaches over your own SSH keys, wraps on the devbox, and brings just the note home — "Where was I?" works before you've even SSH'd back in. It never stores a password, and if the box is unreachable it says *couldn't reach* honestly instead of showing you something stale.
 
 ## Run it from source
 

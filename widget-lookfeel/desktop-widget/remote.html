@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en" data-theme="honey">
+<head>
+<meta charset="utf-8" />
+<title>Add remote project</title>
+<style>
+  *{ box-sizing:border-box; }
+  html,body{ margin:0; height:100%; background:transparent; overflow:hidden;
+    font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+    -webkit-user-select:none; user-select:none; cursor:default; }
+  body{ display:flex; align-items:center; justify-content:center; padding:8px; }
+  .card{
+    width:100%; border-radius:18px; padding:16px 18px 14px; color:rgba(255,250,244,.96);
+    background:linear-gradient(180deg, rgba(158,134,104,.98) 0%, rgba(144,120,92,.98) 45%, rgba(126,100,74,.98) 100%);
+    backdrop-filter:blur(18px) saturate(130%); -webkit-backdrop-filter:blur(18px) saturate(130%);
+    box-shadow:0 16px 38px -10px rgba(44,28,12,.55), inset 0 1px 0 rgba(255,244,228,.4), inset 0 0 0 1px rgba(255,244,228,.14);
+  }
+  .title{ font-size:14px; font-weight:680; letter-spacing:.2px; }
+  .sub{ font-size:11px; line-height:1.35; opacity:.82; margin-top:3px; }
+  input{
+    width:100%; margin-top:10px; padding:9px 11px; border-radius:10px; border:0; outline:0;
+    font-size:13px; font-family:inherit; color:#4a3624; background:rgba(255,250,243,.96);
+    box-shadow:inset 0 0 0 1px rgba(120,92,60,.22), inset 0 1px 2px rgba(44,28,12,.12);
+    -webkit-user-select:text; user-select:text;
+  }
+  input::placeholder{ color:rgba(120,92,60,.6); }
+  .hint{ font-size:11px; margin-top:7px; min-height:14px; color:rgba(255,224,200,.95); visibility:hidden; }
+  .hint.show{ visibility:visible; }
+  .row{ display:flex; align-items:center; justify-content:flex-end; margin-top:9px; gap:8px; }
+  button{ font:inherit; font-size:12px; font-weight:640; border:0; border-radius:9px; padding:7px 14px; cursor:pointer; }
+  .save{ background:linear-gradient(180deg,#F4AC42,#E68A22); color:#fff; box-shadow:inset 0 1px 0 rgba(255,255,255,.4), 0 3px 8px -2px rgba(176,104,18,.5); }
+  .save:hover{ background:linear-gradient(180deg,#FBB852,#F0962C); }
+  .ghost{ background:rgba(255,250,243,.16); color:rgba(255,250,244,.95); }
+  .ghost:hover{ background:rgba(255,250,243,.26); }
+  @media (prefers-reduced-motion: reduce){ *{ transition:none !important; } }
+  /* Purple theme overrides */
+  html[data-theme="purple"] .card{
+    background:linear-gradient(180deg, rgba(72,42,110,.98) 0%, rgba(58,32,92,.98) 45%, rgba(44,22,74,.98) 100%);
+    box-shadow:0 16px 38px -10px rgba(14,8,28,.6), inset 0 1px 0 rgba(210,180,255,.32), inset 0 0 0 1px rgba(210,180,255,.12);
+    color:rgba(245,240,255,.96);
+  }
+  html[data-theme="purple"] input{
+    background:rgba(240,230,255,.94); color:rgba(52,22,84,.95);
+    box-shadow:inset 0 0 0 1px rgba(140,100,200,.24), inset 0 1px 2px rgba(14,8,28,.14);
+  }
+  html[data-theme="purple"] input::placeholder{ color:rgba(120,80,180,.6); }
+  html[data-theme="purple"] .save{ background:linear-gradient(180deg,#9B5DE5,#7C3AED); box-shadow:inset 0 1px 0 rgba(255,255,255,.32), 0 3px 8px -2px rgba(100,40,200,.5); }
+  html[data-theme="purple"] .save:hover{ background:linear-gradient(180deg,#A855F7,#8B5CF6); }
+  html[data-theme="purple"] .ghost{ background:rgba(200,170,255,.16); }
+  html[data-theme="purple"] .ghost:hover{ background:rgba(200,170,255,.26); }
+  /* Space Blue theme overrides */
+  html[data-theme="space-blue"] .card{
+    background:linear-gradient(180deg, rgba(8,18,52,.98) 0%, rgba(6,14,42,.98) 45%, rgba(4,10,32,.98) 100%);
+    box-shadow:0 16px 38px -10px rgba(0,10,40,.7), inset 0 1px 0 rgba(100,220,255,.22), inset 0 0 0 1px rgba(100,220,255,.10);
+    color:rgba(220,245,255,.96);
+  }
+  html[data-theme="space-blue"] input{
+    background:rgba(210,240,255,.92); color:rgba(4,24,60,.95);
+    box-shadow:inset 0 0 0 1px rgba(60,160,220,.24), inset 0 1px 2px rgba(0,10,40,.16);
+  }
+  html[data-theme="space-blue"] input::placeholder{ color:rgba(40,100,160,.6); }
+  html[data-theme="space-blue"] .save{ background:linear-gradient(180deg,#06B6D4,#0284C7); box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 3px 8px -2px rgba(0,140,200,.55); }
+  html[data-theme="space-blue"] .save:hover{ background:linear-gradient(180deg,#22D3EE,#0EA5E9); }
+  html[data-theme="space-blue"] .ghost{ background:rgba(100,200,255,.14); }
+  html[data-theme="space-blue"] .ghost:hover{ background:rgba(100,200,255,.24); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="title">Add remote project (SSH)</div>
+    <div class="sub">Wrap a project that lives on another machine (a dev box you SSH into). Pressing Wrap runs Wrap It Up over your own SSH keys on that box — install it there once with <b>npm i -g wrap-it-up</b> — and brings only the note back. No passwords are stored or asked for.</div>
+    <input id="target" autocomplete="off" spellcheck="false" placeholder="user@devbox:/home/user/my-project" />
+    <input id="label" autocomplete="off" spellcheck="false" placeholder="Label (optional — e.g. work devbox)" />
+    <div class="hint" id="hint">Use host:/absolute/path — e.g. dev@mybox:/home/dev/repo</div>
+    <div class="row">
+      <button class="ghost" id="cancel">Cancel</button>
+      <button class="save" id="add">Add project</button>
+    </div>
+  </div>
+  <script>
+    const { ipcRenderer } = require('electron');
+    const target = document.getElementById('target');
+    const label = document.getElementById('label');
+    const hint = document.getElementById('hint');
+
+    ipcRenderer.on('set-theme', (_e, theme) => { document.documentElement.dataset.theme = theme || 'honey'; });
+
+    // host part: no spaces/colons (user@ optional); path part: absolute (/ or ~). Anything else
+    // gets the inline hint, never a silent mis-save.
+    const OK = /^[^\s:@]+(@[^\s:@]+)?:(\/|~).*\S/;
+    function add(){
+      const t = target.value.trim();
+      if (!OK.test(t)) { hint.classList.add('show'); target.focus(); return; }
+      ipcRenderer.send('remote-save', { target: t, label: label.value.trim() });
+    }
+    target.addEventListener('input', () => hint.classList.remove('show'));
+    document.getElementById('add').addEventListener('click', add);
+    document.getElementById('cancel').addEventListener('click', () => ipcRenderer.send('remote-cancel'));
+    for (const el of [target, label]) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); if (e.key === 'Escape') ipcRenderer.send('remote-cancel'); });
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') ipcRenderer.send('remote-cancel'); });
+    window.addEventListener('DOMContentLoaded', () => target.focus());
+    target.focus();
+  </script>
+</body>
+</html>

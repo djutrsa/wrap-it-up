@@ -104,4 +104,14 @@ export interface WrapUp {
   capturedContext: { branch?: string; changedFiles: string[]; runOutput: string[] };
   // "pending" = local context-only wrap (no LLM yet).
   enrichment: "pending" | "complete" | "failed";
+  // WHERE the paste-ready prompt came from (set by applyEnrichmentObj; the counting instrument for
+  // the resurrection-defect cohorts). Local-only: written as an HTML-comment marker by the broker,
+  // parsed back by `resume`, NEVER rendered in the note body and NEVER sent via telemetry.
+  //   model            — the model authored a non-empty prompt
+  //   placeholder      — no prompt (clean stop) → the note renders the clean-stop placeholder
+  //   local_draft      — the deterministic draft survived the merge (pre-a2: omitted OR blank —
+  //                      indistinguishable by design of the old merge; split post-fix into:)
+  //   local_draft_omitted — the model omitted the field entirely → deliberate fallback
+  //   blank_overridden — the model blanked the prompt while real failure evidence exists → kept draft
+  promptProvenance?: string;
 }

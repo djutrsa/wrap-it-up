@@ -38,7 +38,7 @@ GROUND IN THE DRAFT FIRST. The changed document contents and the doc-structure s
 
 9. ABSENCE OF A SECTION'S TEXT IS EVIDENCE; ABSENCE OF A SCAN SIGNAL IS NOT. If the scan reports a heading with an empty body or a missing expected section, that IS grounded evidence the part is unwritten — surface it. But do NOT assert a section is "wrong", "weak", or "unsupported" merely because no marker fired on it; the scan flags structure and explicit markers, not argument quality. When the draft simply has prose you cannot verify, say "drafted; not yet reviewed", never "broken".
 
-10. NEXT-STEP IS INTENT, POINT AT THE DOC BY NAME. "suggestedNextAIPrompt" and "suggestedNextAction" must point at the writer's actual IN-PROGRESS work — the section they were drafting or the open thread they were resolving — not at whatever was edited last incidentally. It must be SELF-CONTAINED for a fresh writing assistant with no memory of this session: give ONE concrete next move; name the exact file and heading (quote it, e.g. the "## Methods" section); inline the actual open question or stub text you can see (e.g. the literal "<!-- TK: which baseline? -->"); add a guardrail that protects finished prose ("do not rewrite the ## Introduction"). Do NOT reference "the section above" or "as we discussed" — the reader has no chat history. No tool/IDE names, no secrets. The prompt may name ONLY a section, heading, file, or marker that appears in the GROUNDED FACTS (scanner) block — never one that exists only in the chat digest. If the chat's freshest intent and the freshest grounded stub disagree, anchor on the stub. If the draft reached a genuinely clean stopping point (no stubs, no open threads), OR neither scan nor chat yields a grounded in-progress thread, set it to null.
+10. NEXT-STEP IS INTENT, POINT AT THE DOC BY NAME. "suggestedNextAIPrompt" and "suggestedNextAction" must point at the writer's actual IN-PROGRESS work — the section they were drafting or the open thread they were resolving — not at whatever was edited last incidentally. It must be SELF-CONTAINED for a fresh writing assistant with no memory of this session: give ONE concrete next move; name the exact file and heading (quote it, e.g. the "## Methods" section); inline the actual open question or stub text you can see (e.g. the literal "<!-- TK: which baseline? -->"); add a guardrail that protects finished prose ("do not rewrite the ## Introduction"). Do NOT reference "the section above" or "as we discussed" — the reader has no chat history. No tool/IDE names, no secrets. The prompt may name ONLY a section, heading, file, or marker that appears in the GROUNDED FACTS (scanner) block — never one that exists only in the chat digest. If the chat's freshest intent and the freshest grounded stub disagree, anchor on the stub. If the draft reached a genuinely clean stopping point (no stubs, no open threads), OR neither scan nor chat yields a grounded in-progress thread, use an empty string.
 
 Output ONLY a JSON object (no prose, no code fences) with exactly these keys:
 {"title": string, "status": "Working"|"Partially working"|"Broken"|"Unknown", "summary": string, "whatChanged": string[], "whatWorks": string[], "whatBroke": string[], "suggestedNextAction": string, "suggestedNextAIPrompt": string|null, "suggestedCommitMessage": string}`;
@@ -128,14 +128,28 @@ export const WRAP_TOOL = {
       suggestedNextAIPrompt: { type: "string", description: "self-contained next prompt per the rules; empty string if nothing is clearly in progress" },
       suggestedCommitMessage: { type: "string" },
     },
-    required: ["title", "status", "summary", "whatChanged", "whatWorks", "whatBroke", "suggestedNextAction", "suggestedCommitMessage"],
+    required: ["title", "status", "summary", "whatChanged", "whatWorks", "whatBroke", "suggestedNextAction", "suggestedNextAIPrompt", "suggestedCommitMessage"],
   },
 };
 
-// Merge the model's structured object onto the local wrap. Identical to the other enrichers.
+// Merge the model's structured object onto the local wrap.
+// KEEP BYTE-PARALLEL across enrich.ts / enrich.northstar.ts / enrich.writing.ts — the parity test
+// (enrichParity.test.ts) locks the semantics; drift here is the bug class that shipped defect A.
 export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
   const status: Status = p && STATUSES.indexOf(p.status) >= 0 ? p.status : local.status;
+  // The resume prompt is REQUIRED in the tool schema, and the rules tell the model to return an
+  // EMPTY string when nothing is genuinely in progress (e.g. it refused to anchor on a crash/stale
+  // failure). The raw-JSON transport (`claude -p` / kiro) may deliver that same deliberate blank
+  // as null. So ""/null = a deliberate "no prompt" — honor it (→ null, a clean stop) — and only
+  // fall back to the local draft when the model OMITTED the field entirely. The old
+  // `np ? np : local` conflated the two and resurrected the local crash-anchored prompt the model
+  // had just (correctly) rejected. One deterministic guard runs the other way: a blank returned
+  // while the note itself reports CURRENT broken evidence would discard a well-anchored draft —
+  // keep the draft and count it (blank_overridden) so misfires stay visible in provenance.
+  const gaveField = !!p && (typeof p.suggestedNextAIPrompt === "string" || p.suggestedNextAIPrompt === null);
   const np = str(p?.suggestedNextAIPrompt);
+  const suspiciousBlank = gaveField && !np && local.whatBroke.length > 0 && !!local.suggestedNextPrompt;
+  const merged = gaveField ? (np || (suspiciousBlank ? local.suggestedNextPrompt : null)) : local.suggestedNextPrompt;
   return {
     ...local,
     title: str(p?.title) || local.title,
@@ -145,9 +159,11 @@ export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
     whatWorks: arr(p?.whatWorks, local.whatWorks),
     whatBroke: arr(p?.whatBroke, local.whatBroke),
     suggestedNextAction: str(p?.suggestedNextAction) || local.suggestedNextAction,
-    suggestedNextPrompt: np ? np : local.suggestedNextPrompt,
+    suggestedNextPrompt: merged,
     suggestedCommitMessage: str(p?.suggestedCommitMessage) || local.suggestedCommitMessage,
     enrichment: "complete",
+    // provenance (counting instrument, never rendered): where the final prompt came from
+    promptProvenance: np ? "model" : suspiciousBlank ? "blank_overridden" : gaveField ? "placeholder" : (local.suggestedNextPrompt ? "local_draft_omitted" : "placeholder"),
   };
 }
 

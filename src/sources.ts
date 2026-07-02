@@ -42,6 +42,15 @@ const kiroIdeSource: SessionSource = {
 
 export const SOURCES: SessionSource[] = [claudeCodeSource, kiroCliSource, kiroIdeSource];
 
+// Format canary. A transcript that is clearly nonempty yet parses to NOTHING (no events, no
+// conversation) most likely means the tool changed its on-disk format — surface that instead of
+// silently shipping a chat-blind wrap dressed as a session-sourced one. The size floor keeps
+// legitimately-tiny sessions (opened and immediately closed) from tripping it.
+export function transcriptParsedEmpty(file: string, events: unknown[], conversation: unknown[]): boolean {
+  if (events.length || conversation.length) return false;
+  try { return fs.statSync(file).size > 2048; } catch { return false; }
+}
+
 // Resolve which source to read for `folder`, honoring an explicit `--source`:
 //   "auto"   -> probe ALL adapters; the most RECENTLY-written transcript wins (i.e. the
 //               session you just finished, in whichever tool). This is the default.

@@ -1,9 +1,9 @@
 // Mode registry — the "mode switch" that lets one engine serve more than coding.
 // Kept deliberately LEAN (the scope red-team's call): it selects the enrich module per
 // DOMAIN mode and nothing more. Speculative slots (per-mode redaction add-ons, status
-// relabels) and AUTO-DETECTION are intentionally NOT here yet — auto-detect can silently
-// re-route a coding session through the wrong enricher, so selection stays an explicit
-// opt-in (WRAPITUP_MODE, read in cli.ts) until it is proven safe on the existing test suite.
+// relabels) stay out. Mode selection is always an EXPLICIT opt-in — either WRAPITUP_MODE or a
+// committed `.wrapitup-mode` marker file (both read in cli.ts), never content sniffing — so a
+// code repo (no env, no marker) is never silently re-routed through the wrong enricher.
 //
 // Adding a domain (data, infra, finance, authoring) is then a one-line MODES entry +
 // one enrich.<mode>.ts module — nothing downstream moves.

@@ -39,6 +39,12 @@ export interface FeedbackEvent {
   reentry_delay_sec: number | null;
   recorder_version: string | null;
   model_version: string | null;
+  // Provenance cohort labels (counting instrument): which anchor/merge logic version wrote the
+  // rated note and where its paste-ready prompt came from — parsed from the note's wiu-anchor /
+  // wiu-prompt-src markers by `resume`. LOCAL-ONLY: deliberately absent from the telemetry
+  // allowlist (core/telemetry.ts). Old rows read back as undefined/null.
+  anchor_version: string | null;
+  prompt_src: string | null;
   session_context: SessionContextMeta;
 }
 
@@ -93,6 +99,8 @@ export function normalizeEvent(raw: any): FeedbackEvent {
     reentry_delay_sec: null,
     recorder_version: str(raw?.recorder_version),
     model_version: str(raw?.model_version),
+    anchor_version: str(raw?.anchor_version),
+    prompt_src: str(raw?.prompt_src),
     session_context: {
       fried_flag: boolean(sc.fried_flag),
       time_away_min: num(sc.time_away_min),

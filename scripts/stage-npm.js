@@ -38,7 +38,7 @@ function copyTree(rel, accept) {
 // 3) Positive allowlist copy. (.map excluded = privacy: maps embed ../src/cli.ts path structure.)
 copyTree("out", (rel) => rel.endsWith(".js") && !rel.endsWith(".test.js") && !/(^|[\\/])selftest\.js$/.test(rel));
 copyFile(path.join("bin", "wrap-it-up.js"));
-for (const f of ["main.js", "widget.html", "card.html", "prompt.html"]) copyFile(path.join(WIDGET, f));
+for (const f of ["main.js", "widget.html", "card.html", "prompt.html", "remote.html"]) copyFile(path.join(WIDGET, f));
 copyTree(path.join(WIDGET, "assets"));
 for (const f of ["README.md", "LICENSE"]) if (fs.existsSync(path.join(REPO, f))) copyFile(f);
 
@@ -53,7 +53,10 @@ const manifest = {
   bin: { "wrap-it-up": "bin/wrap-it-up.js" },
   main: "bin/wrap-it-up.js",
   engines: { node: ">=18" },
-  dependencies: { electron: electronVersion }, // EXACT pin (no caret) — avoids npm deduping to a host's incompatible electron major
+  // NO runtime dependencies: headless commands (`npx wrap-it-up wrap` on a devbox) must not pay the
+  // ~150MB Electron download. The bin lazy-installs Electron into ~/.wrap-it-up/electron-runtime on
+  // the first WIDGET launch, using this EXACT pin (no caret — a pinned runtime is the tested runtime).
+  wrapItUp: { electron: electronVersion },
   files: [
     "bin/",
     "out/**/*.js",

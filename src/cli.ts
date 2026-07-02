@@ -16,11 +16,18 @@
 //   node out/cli.js feedback --cwd <folder>   (one JSON event on stdin)
 //        -> appends a feedback row (kind:"perceived") or patches a prior row
 //        (kind:"reentry"); triages a "didn't help". Calibration + triage only.
+//   node out/cli.js show   --cwd <folder> [--json]
+//        -> prints the latest wrap's markdown (the human face of the headless path)
+//   node out/cli.js hook session-end|session-start      (Claude Code hook payload on stdin)
+//        -> session-end wraps quietly; session-start prints the bounded re-entry hand-off
+//   node out/cli.js hooks install|uninstall [--agent claude|kiro] [--yes]
+//        -> consented, idempotent install of the zero-click loop (see src/hooks.ts)
 
 import * as fs from "fs";
 import * as path from "path";
+import * as readline from "readline";
 import { execSync, spawn } from "child_process";
-import { buildLocalWrap, renderWrapMarkdown } from "./core/wrap";
+import { buildLocalWrap, renderWrapMarkdown, ANCHOR_VERSION } from "./core/wrap";
 import { selectEnrich } from "./core/modes";
 import { scanDocs } from "./core/scanDocs";
 import { reduceEvents, reconcileGitStatus } from "./core/reduce";
@@ -29,8 +36,13 @@ import { redact } from "./core/redact";
 import { appendFeedbackEvent, patchReentryOutcome, appendTriage, appendRegeneration, summarizeFeedback, wrapIdFromFile, readEventById } from "./core/feedback";
 import { anonymize, sendTelemetry } from "./core/telemetry";
 import { callClaudeTool } from "./llm";
-import { resolveSource, SessionSource } from "./sources";
+import { resolveSource, SessionSource, transcriptParsedEmpty } from "./sources";
 import { hasKiroCli, callKiroCli } from "./kiroModel";
+import {
+  planClaudeHooksInstall, planClaudeHooksUninstall, applyEdit, wrapItUpHookConfig,
+  SESSION_END_CMD, SESSION_START_CMD, kiroSteeringPath, kiroSteeringContent,
+  writeKiroSteering, hasKiroSteering, removeKiroSteering,
+} from "./hooks";
 
 function readGit(folder: string): SessionContext["git"] {
   try {
@@ -306,22 +318,70 @@ function modelMarker(model?: string): string {
   return model ? `\n<!-- wiu-model: ${model} -->\n` : "";
 }
 
-async function doWrap(folder: string, source: string): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string }> {
+// The counting instrument (same mechanism as wiu-model): which anchor/merge logic version wrote
+// this note, where its paste-ready prompt came from, and the mode when non-code. Appended OUTSIDE
+// the rendered wrap body (byte-stability untouched), parsed back by `resume` into feedback rows,
+// summarized by `feedback --report`. Local-only — never rendered, never telemetry.
+function provenanceMarker(wrap: WrapUp, mode: string | undefined): string {
+  let m = `\n<!-- wiu-anchor: ${ANCHOR_VERSION} -->\n`;
+  const src = wrap.enrichment === "complete" ? (wrap.promptProvenance || "model")
+    : wrap.enrichment === "failed" ? "local_draft_failed" : "";
+  if (src) m += `<!-- wiu-prompt-src: ${src} -->\n`;
+  if (mode && mode !== "code") m += `<!-- wiu-mode: ${mode} -->\n`;
+  return m;
+}
+
+// A per-folder mode opt-in: a `.wrapitup-mode` file (contents = a mode id, e.g. "writing") at
+// `folder` or any ancestor. This is an EXPLICIT, deliberately-committed marker — NOT content
+// sniffing: a code repo has no marker and always wraps as "code", so the no-silent-re-route
+// invariant holds. WRAPITUP_MODE still takes precedence (the caller checks it first).
+function readFolderMode(folder: string): string {
+  try {
+    let dir = path.resolve(folder);
+    for (let i = 0; i < 40; i++) {
+      const f = path.join(dir, ".wrapitup-mode");
+      if (fs.existsSync(f)) {
+        const v = fs.readFileSync(f, "utf8").trim().toLowerCase();
+        return v === "writing" || v === "code" ? v : "";
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break; // reached the filesystem root
+      dir = parent;
+    }
+  } catch {
+    /* ignore — the marker is optional */
+  }
+  return "";
+}
+
+async function doWrap(folder: string, source: string): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string; warning?: string }> {
   let ctx: SessionContext | null = null;
   let usedSource = "git";
+  let warning: string | undefined;
   if (source !== "git") {
     const hit = resolveSource(folder, source);
     if (hit) {
       ctx = buildCtxFromTranscript(folder, hit.file, hit.src);
       usedSource = hit.src.name;
+      // Format canary: a clearly-nonempty transcript that parsed to NOTHING means the tool's
+      // on-disk format may have changed — say so honestly instead of shipping a silently
+      // chat-blind wrap that looks session-sourced.
+      if (transcriptParsedEmpty(hit.file, ctx.events, ctx.conversation || [])) {
+        warning = `the ${hit.src.name} transcript parsed to zero events/turns — its format may have changed; this wrap is grounded in git evidence only`;
+        process.stderr.write(`[wrap] warning: ${warning}\n`);
+      }
     }
   }
   if (!ctx) ctx = buildCtx(folder); // git-only fallback (no session found)
 
-  // DOMAIN MODE (explicit opt-in; auto-detect deferred). WRAPITUP_MODE=writing runs the
-  // doc-structure scan so buildLocalWrap + the writing enricher have prose facts to ground on.
-  // Unset ⇒ "code" ⇒ today's exact behavior (no scan, presence-based enricher).
-  ctx.mode = process.env.WRAPITUP_MODE === "writing" ? "writing" : "code";
+  // DOMAIN MODE. Two EXPLICIT opt-ins, never content sniffing: the WRAPITUP_MODE env var
+  // (highest precedence), else a committed `.wrapitup-mode` marker file at `folder` or any
+  // ancestor (a writing repo carries one; a code repo does not, so a coding session is NEVER
+  // silently re-routed). Writing mode runs the doc-structure scan so buildLocalWrap + the writing
+  // enricher have prose facts to ground on. Unset+unmarked ⇒ "code" ⇒ today's exact behavior.
+  const envMode = (process.env.WRAPITUP_MODE || "").trim();
+  const mode = envMode || readFolderMode(folder);
+  ctx.mode = mode === "writing" ? "writing" : "code";
   if (ctx.mode === "writing") ctx.docStructure = scanDocs(ctx.changedFileContents, ctx.dirtyBuffers, ctx.git);
 
   const local = buildLocalWrap(ctx);
@@ -337,10 +397,18 @@ async function doWrap(folder: string, source: string): Promise<{ file: string; w
   fs.writeFileSync(file, renderWrapMarkdown(local, ctx), "utf8"); // local-first: never lost
 
   const { wrap, err, model } = await enrich(ctx, local);
-  const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model);
+  const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model) + provenanceMarker(wrap, ctx.mode);
   fs.writeFileSync(file, renderWrapMarkdown(wrap, ctx) + tail, "utf8");
   writeCtxSidecar(file, ctx); // persist the capture so a later regenerate can re-enrich it (local-only)
-  return { file, wrap, usedSource, model };
+  refreshKiroSteering(folder); // keep an OPTED-IN steering file true (no-op unless it exists)
+  return { file, wrap, usedSource, model, warning };
+}
+
+// Refresh the Kiro steering hand-off IF the user installed one (`hooks install --agent kiro`).
+// The file's existence is the opt-in; wrapping never creates it. Never breaks the wrap.
+function refreshKiroSteering(folder: string): void {
+  if (!hasKiroSteering(folder)) return;
+  try { writeKiroSteering(folder, buildReentryInjection(folder)); } catch { /* the note on disk still stands */ }
 }
 
 // The capture sidecar: <wrapId>.ctx.json next to the wrap .md (in .wrap-it-up/wrapups/, which is
@@ -394,10 +462,11 @@ async function doRegenerate(
 
   const local = buildLocalWrap(ctx);
   const { wrap, err, model } = await enrich(ctx, local);
-  const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model);
+  const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model) + provenanceMarker(wrap, ctx.mode);
   fs.writeFileSync(file, renderWrapMarkdown(wrap, ctx) + tail, "utf8"); // overwrite in place
   writeCtxSidecar(file, ctx);
   appendRegeneration(folder, { ts: new Date().toISOString(), wrap_id: wrapIdFromFile(file), reason, nudge, title: wrap.title });
+  refreshKiroSteering(folder); // the regenerated note may be the current hand-off
   return { ok: true, file, wrapId: wrapIdFromFile(file), wrap };
 }
 
@@ -409,6 +478,33 @@ function latestWrap(folder: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// The bounded re-entry hand-off: what a new agent session gets injected at start (Claude Code
+// SessionStart hook stdout) and what the Kiro steering file carries. Invariant: a HARD char
+// ceiling and the SAME shape every time, no matter how big the wrap is — anything placed into an
+// agent's context must stay fixed-cost (the budget philosophy of core/conversation.ts). It is a
+// hand-off for continuity, not a memory: the note stays the source of truth, this only points at
+// it. Returns null when there is no wrap yet.
+const INJECT_CEILING = 1800; // hard cap on the whole hand-off (chars)
+function buildReentryInjection(folder: string): string | null {
+  const file = latestWrap(folder);
+  if (!file) return null;
+  let md = "";
+  try { md = fs.readFileSync(file, "utf8"); } catch { return null; }
+  const clip = (s: string | null, n: number) => (s ? (s.length > n ? s.slice(0, n - 1) + "…" : s) : "");
+  const summaryM = md.match(/## Summary\n([\s\S]*?)\n\n## What changed/);
+  const lines = [
+    `Wrap It Up — re-entry hand-off from the last session (${wrapIdFromFile(file)}).`,
+    `Title: ${clip(grab(md, /^#\s+(.+)/m), 120) || "your last session"}`,
+    `Status: ${grab(md, /^status: (.+)$/m) || "Unknown"}`,
+    `Summary: ${clip(summaryM ? summaryM[1].trim() : "", 400) || "—"}`,
+    `Next move: ${clip(grab(md, /\*\*Suggested next move:\*\*\s*\n>\s*(.+)/), 300) || "—"}`,
+    `Suggested next AI prompt: ${clip(extractNextPrompt(md), 700) || "—"}`,
+    `Full note: ${path.relative(folder, file) || file}`,
+  ];
+  const out = lines.join("\n");
+  return out.length > INJECT_CEILING ? out.slice(0, INJECT_CEILING) : out;
 }
 
 // A wrap file looked up by its id (the ISO-timestamp basename). Used to fetch the PRIOR wrap's
@@ -434,6 +530,33 @@ const grab = (md: string, re: RegExp): string | null => {
   return m ? m[1].trim() : null;
 };
 
+// Prompt-provenance distribution per anchor-version cohort, scanned straight from the notes'
+// markers (no feedback rows needed). Coding and writing modes are counted separately — mixing
+// them would dilute the resurrection-rate denominators the re-baseline protocol registers.
+function provenanceReport(folder: string): string[] {
+  const dir = path.join(folder, ".wrap-it-up", "wrapups");
+  let files: string[];
+  try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")); } catch { return []; }
+  const tally = new Map<string, Map<string, number>>(); // cohort -> src -> count
+  for (const f of files) {
+    let md = "";
+    try { md = fs.readFileSync(path.join(dir, f), "utf8"); } catch { continue; }
+    const anchor = grab(md, /<!-- wiu-anchor: (.+?) -->/) || "pre-a1";
+    const mode = grab(md, /<!-- wiu-mode: (.+?) -->/) || "code";
+    const src = grab(md, /<!-- wiu-prompt-src: (.+?) -->/) || "(none)";
+    const cohort = anchor + (mode !== "code" ? `/${mode}` : "");
+    if (!tally.has(cohort)) tally.set(cohort, new Map());
+    const m = tally.get(cohort)!;
+    m.set(src, (m.get(src) || 0) + 1);
+  }
+  if (!tally.size) return [];
+  const lines = ["  prompt provenance (by anchor cohort):"];
+  for (const [cohort, m] of [...tally.entries()].sort()) {
+    lines.push(`    ${cohort}: ${[...m.entries()].sort().map(([k, v]) => `${k} ${v}`).join(" · ")}`);
+  }
+  return lines;
+}
+
 // Pull the paste-ready next prompt out of a wrap's markdown (multi-line block up to the next ---,
 // stripping the "> " quote; the "— (…)" placeholder means "no prompt"). Shared by resume + triage.
 function extractNextPrompt(md: string): string | null {
@@ -454,6 +577,98 @@ async function telemeter(folder: string, eventId: string, tconf: any): Promise<v
   try { await sendTelemetry(anonymize(ev, String(tconf.clientId || "")), tconf); } catch { /* never break feedback */ }
 }
 
+// One y/N question on the terminal. Only ever called on a TTY (non-interactive runs must pass
+// --yes) — never prompt a script.
+function confirm(question: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    rl.question(question + " [y/N] ", (a) => { rl.close(); resolve(/^y(es)?$/i.test(a.trim())); });
+  });
+}
+
+// Is the `wrap-it-up` bin itself on PATH? The installed hook commands invoke it by name, so warn
+// at install time when it isn't (e.g. running via npx) instead of failing silently at session end.
+function hasWrapItUpOnPath(): boolean {
+  const exts = process.platform === "win32" ? ["", ".cmd", ".ps1", ".exe"] : [""];
+  for (const d of (process.env.PATH || "").split(path.delimiter)) {
+    if (!d) continue;
+    for (const e of exts) {
+      try { if (fs.existsSync(path.join(d, "wrap-it-up" + e))) return true; } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
+
+// `hooks install|uninstall [--agent claude|kiro] [--yes]` — the consent gate for the zero-click
+// loop. Trust invariant: show EXACTLY what will be written, then require an explicit yes (--yes
+// for scripts). src/hooks.ts computes the edits; this function only talks to the human.
+async function doHooks(folder: string, args: string[]): Promise<void> {
+  const sub = args[1];
+  const ai = args.indexOf("--agent");
+  const agent = ai >= 0 && args[ai + 1] ? args[ai + 1] : "claude";
+  const yes = args.includes("--yes");
+  const say = (s: string): void => { process.stdout.write(s + "\n"); };
+
+  if ((sub !== "install" && sub !== "uninstall") || (agent !== "claude" && agent !== "kiro")) {
+    process.stderr.write("usage: cli.js hooks install|uninstall [--agent claude|kiro] [--yes] [--cwd <folder>]\n");
+    process.exit(2);
+  }
+  const gate = async (question: string): Promise<boolean> => {
+    if (yes) return true;
+    if (!process.stdin.isTTY) {
+      process.stderr.write("non-interactive terminal: re-run with --yes to confirm\n");
+      process.exitCode = 1;
+      return false;
+    }
+    return confirm(question);
+  };
+
+  if (agent === "kiro") {
+    const file = kiroSteeringPath(folder);
+    if (sub === "uninstall") {
+      if (!hasKiroSteering(folder)) return say("no Wrap It Up steering file in this project — nothing to remove.");
+      if (!(await gate(`Remove ${file}?`))) return say("cancelled — nothing removed.");
+      removeKiroSteering(folder);
+      return say("Removed. Wraps will no longer refresh a Kiro hand-off here.");
+    }
+    const body = buildReentryInjection(folder); // null until the first wrap — placeholder explains itself
+    say(`This will ${hasKiroSteering(folder) ? "overwrite" : "create"} ${file} with:`);
+    say("");
+    say(kiroSteeringContent(body).trimEnd());
+    say("");
+    say("Kiro reads steering files at session start; every `wrap-it-up wrap` refreshes this one.");
+    if (!(await gate("Write this steering file?"))) return say("cancelled — nothing written.");
+    writeKiroSteering(folder, body);
+    return say("Installed. New Kiro sessions in this project start with your latest hand-off.");
+  }
+
+  if (sub === "uninstall") {
+    const edit = planClaudeHooksUninstall(folder);
+    if (!edit.changed) return say(`no Wrap It Up hooks in ${edit.file} — nothing to remove.`);
+    say(edit.after === null
+      ? `This will delete ${edit.file} (it contains only the Wrap It Up hooks).`
+      : `This will remove the Wrap It Up entries from ${edit.file}; everything else stays untouched.`);
+    if (!(await gate("Remove the hooks?"))) return say("cancelled — nothing removed.");
+    applyEdit(edit);
+    return say("Removed. Sessions in this project no longer auto-wrap.");
+  }
+
+  const edit = planClaudeHooksInstall(folder);
+  if (!edit.changed) return say(`Wrap It Up hooks already installed in ${edit.file} — nothing to do.`);
+  say(`This will ${edit.before === null ? "create" : "update"} ${edit.file}, adding these hooks:`);
+  say("");
+  say(JSON.stringify(wrapItUpHookConfig(), null, 2));
+  say("");
+  say(`SessionEnd        → \`${SESSION_END_CMD}\`   (writes a wrap when a session ends — nothing else)`);
+  say(`SessionStart      → \`${SESSION_START_CMD}\` (prints your latest hand-off into the new session)`);
+  if (!(await gate("Write these hooks?"))) return say("cancelled — nothing written.");
+  applyEdit(edit);
+  say("Installed. End a Claude Code session here → a wrap is saved; start one → it opens with your hand-off.");
+  if (!hasWrapItUpOnPath()) {
+    process.stderr.write("warning: `wrap-it-up` is not on PATH — the hooks will not fire. Install it globally first: npm i -g wrap-it-up\n");
+  }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
@@ -463,12 +678,61 @@ async function main(): Promise<void> {
   if (cmd === "wrap") {
     const si = args.indexOf("--source");
     const source = si >= 0 && args[si + 1] ? args[si + 1] : "auto";
-    const { file, wrap, usedSource, model } = await doWrap(folder, source);
+    const { file, wrap, usedSource, model, warning } = await doWrap(folder, source);
+    if (args.includes("--quiet")) return; // hook mode: the note on disk is the whole output
     const md = fs.readFileSync(file, "utf8");
     const nextMove = grab(md, /\*\*Suggested next move:\*\*\s*\n>\s*(.+)/) || wrap.suggestedNextAction;
+    if (args.includes("--json")) {
+      // The machine face (remote/Stage-2 consumers): full wrap object + the rendered note, one line.
+      process.stdout.write(
+        JSON.stringify({ ok: true, file, wrapId: wrapIdFromFile(file), title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, ...(warning ? { warning } : {}), wrap, markdown: md }) + "\n"
+      );
+      return;
+    }
     process.stdout.write(
-      JSON.stringify({ ok: true, file, title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null }) + "\n"
+      JSON.stringify({ ok: true, file, title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, ...(warning ? { warning } : {}) }) + "\n"
     );
+  } else if (cmd === "show") {
+    // The human face of the headless path: print the latest note's markdown as-is.
+    const file = latestWrap(folder);
+    if (!file) {
+      if (args.includes("--json")) process.stdout.write(JSON.stringify({ ok: false, reason: "no wraps yet" }) + "\n");
+      else process.stderr.write("no wraps yet — run `wrap-it-up wrap` first\n");
+      process.exitCode = 1;
+      return;
+    }
+    const md = fs.readFileSync(file, "utf8");
+    if (args.includes("--json")) process.stdout.write(JSON.stringify({ ok: true, file, wrapId: wrapIdFromFile(file), markdown: md }) + "\n");
+    else process.stdout.write(md);
+  } else if (cmd === "hook") {
+    // Claude Code hook entry points. The hook payload (cwd etc.) arrives as JSON on stdin; a bare
+    // manual invocation (TTY stdin) skips the read and falls back to --cwd / process.cwd().
+    const sub = args[1];
+    let payload: any = null;
+    if (!process.stdin.isTTY) {
+      try { payload = JSON.parse((await readStdin()).trim()); } catch { payload = null; }
+    }
+    const hookCwd = payload && typeof payload.cwd === "string" && payload.cwd ? path.resolve(payload.cwd) : folder;
+    if (sub === "session-end") {
+      // Exit 0 no matter what: an auto-wrap that fails must never disturb the session it rides on.
+      try {
+        await doWrap(hookCwd, "auto");
+      } catch (e: any) {
+        process.stderr.write("[wrap-it-up] session-end wrap failed: " + String(e?.message || e) + "\n");
+      }
+      return;
+    }
+    if (sub === "session-start") {
+      // stdout is injected into the new session's context — bounded by buildReentryInjection.
+      let inj: string | null = null;
+      try { inj = buildReentryInjection(hookCwd); } catch { inj = null; }
+      if (inj) process.stdout.write(inj + "\n");
+      return;
+    }
+    process.stderr.write("usage: cli.js hook session-end|session-start\n");
+    process.exit(2);
+  } else if (cmd === "hooks") {
+    await doHooks(folder, args);
   } else if (cmd === "resume") {
     const file = latestWrap(folder);
     if (!file) {
@@ -477,6 +741,9 @@ async function main(): Promise<void> {
     }
     const md = fs.readFileSync(file, "utf8");
     const modelUsed = grab(md, /<!-- wiu-model: (.+?) -->/); // the model that actually wrote this wrap (honest telemetry)
+    // provenance cohort markers (counting instrument) — flow into the feedback row like modelUsed
+    const anchorVersion = grab(md, /<!-- wiu-anchor: (.+?) -->/);
+    const promptSrc = grab(md, /<!-- wiu-prompt-src: (.+?) -->/);
     let nextPrompt = extractNextPrompt(md) || "";
     const title = grab(md, /^#\s+(.+)/m) || "your last session";
     const nextMove = grab(md, /\*\*Suggested next move:\*\*\s*\n>\s*(.+)/) || "";
@@ -503,7 +770,7 @@ async function main(): Promise<void> {
       }
     }
     process.stdout.write(
-      JSON.stringify({ ok: true, file, wrapId, title, nextMove, nextPrompt, prev, modelUsed }) + "\n"
+      JSON.stringify({ ok: true, file, wrapId, title, nextMove, nextPrompt, prev, modelUsed, anchorVersion, promptSrc }) + "\n"
     );
   } else if (cmd === "feedback") {
     // `--report`: a one-screen, vote-based quality readout (no model call) for the beta go/no-go.
@@ -518,6 +785,8 @@ async function main(): Promise<void> {
           `  re-entry (Clock-2): success ${pct(s.reentrySuccessRate)}  (yes ${s.reentryYes}, eventually ${s.reentryEventually}, no ${s.reentryDidntHelp}; of ${s.reentryAnswered} answered)`,
           `  regenerations: ${s.regenerations}  (${pct(s.regenRate)} of rated notes)`,
           `  top reasons: ${s.topReasons.map((t) => `${t.reason}×${t.count}`).join(", ") || "—"}`,
+          `  (counts are descriptive — n=1 self-rater, correlated wraps; not a causal claim)`,
+          ...provenanceReport(folder),
         ].join("\n") + "\n"
       );
       return;
@@ -589,7 +858,7 @@ async function main(): Promise<void> {
       JSON.stringify({ ok: true, file: res.file, wrapId: res.wrapId, title, status: res.wrap?.status, nextMove, nextPrompt }) + "\n"
     );
   } else {
-    process.stderr.write("usage: cli.js wrap|resume|feedback|regenerate --cwd <folder>\n");
+    process.stderr.write("usage: cli.js wrap|show|resume|feedback|regenerate|hook|hooks --cwd <folder>\n");
     process.exit(2);
   }
 }

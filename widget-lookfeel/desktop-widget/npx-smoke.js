@@ -4,11 +4,13 @@
 // npm or pushing to public main. Run before any publish:
 //   node widget-lookfeel/desktop-widget/npx-smoke.js     (or: npm run npx:smoke)
 // Covers: staged-publish builds a CLEAN package · the privacy allowlist holds (no src/, private dirs,
-// .map/.ts/.test) · the tarball installs with electron-as-dependency · the engine resolves in the
-// node_modules layout · the bin shim + launcher boot the widget · `--project` seeds the cwd (and the
-// guard: nothing is written without it) · the app identity is unified to 'wrap-it-up' · the SHIPPED
-// engine produces a real wrap. The dummy-key enrichment path is NOT covered here (it needs live
-// network + is engine-level, not npx) — e2e-headless.js covers the engine separately.
+// .map/.ts/.test) · the tarball installs WITHOUT Electron (headless devboxes must not pay the
+// ~150MB runtime; the bin lazy-installs it for the widget only) · engine subcommands route through
+// the bin under plain node · the bin shim + launcher boot the widget (via the WRAPITUP_ELECTRON
+// override, so the smoke reuses the dev repo's runtime instead of downloading) · `--project` seeds
+// the cwd (and the guard: nothing is written without it) · the app identity is unified to
+// 'wrap-it-up' · the SHIPPED engine produces a real wrap. The dummy-key enrichment path is NOT
+// covered here (it needs live network + is engine-level, not npx) — e2e-headless.js covers it.
 const { spawnSync, spawn, execSync } = require("child_process");
 const path = require("path");
 const os = require("os");
@@ -38,18 +40,29 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
   const leaked = files.filter((f) => DENY.test(f) || DENYEXT.test(f));
   ck("privacy: no source/private/map files in tarball", leaked.length === 0, "leaked: " + leaked.join(", "));
 
-  // 4) install the tarball into a throwaway project (pulls electron-as-dependency from cache)
+  // 3b) the staged manifest ships NO runtime deps (headless must be Electron-free) + carries the pin
+  { const m = JSON.parse(fs.readFileSync(path.join(STAGE, "package.json"), "utf8"));
+    ck("manifest: no dependencies; electron pin under wrapItUp", !m.dependencies && !!(m.wrapItUp && /^\d+\.\d+\.\d+/.test(String(m.wrapItUp.electron))), JSON.stringify({ deps: m.dependencies, wrapItUp: m.wrapItUp })); }
+
+  // 4) install the tarball into a throwaway project — with no deps this is small and fast
   const PROJ = tmp("inst"); trash.push(PROJ);
   fs.writeFileSync(path.join(PROJ, "package.json"), JSON.stringify({ name: "wiu-npx-test", version: "1.0.0", private: true }));
+  const t0 = Date.now();
   const inst = spawnSync("npm", ["install", tarball, "--no-audit", "--no-fund"], { encoding: "utf8", cwd: PROJ, shell: true, timeout: 480000 });
+  const installMs = Date.now() - t0;
   const wiuRoot = path.join(PROJ, "node_modules", "wrap-it-up");
   const engine = path.join(wiuRoot, "out", "cli.js");
   const installedBin = path.join(wiuRoot, "bin", "wrap-it-up.js");
   const installedMain = path.join(wiuRoot, "widget-lookfeel", "desktop-widget", "main.js");
   const binShim = path.join(PROJ, "node_modules", ".bin", "wrap-it-up" + (process.platform === "win32" ? ".cmd" : ""));
   ck("install: package + engine + bin shim present", inst.status === 0 && fs.existsSync(engine) && fs.existsSync(binShim), JSON.stringify({ status: inst.status, err: String(inst.stderr).slice(-280) }));
+  const noElectron = () => !fs.existsSync(path.join(PROJ, "node_modules", "electron"));
+  ck(`install: NO electron pulled (headless stays light; took ${installMs}ms)`, noElectron(), "electron dir exists in test project");
 
-  const run = (file, args, ms, extra) => collect(spawn("node", [file, ...args, "--user-data-dir=" + tmp("ud")], { cwd: PROJ, stdio: ["ignore", "pipe", "pipe"], ...extra }), ms);
+  // The widget checks reuse the DEV REPO's electron via the bin's WRAPITUP_ELECTRON override — the
+  // smoke must never exercise the ~150MB lazy download. Headless checks run WITHOUT the override.
+  const devElectron = require("electron"); // string: the dev repo's binary path
+  const run = (file, args, ms, extra) => collect(spawn("node", [file, ...args, "--user-data-dir=" + tmp("ud")], { cwd: PROJ, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRAPITUP_ELECTRON: devElectron }, ...extra }), ms);
 
   // 5) launcher boots the widget (tray decodes, clean exit) — proves engine-path geometry + assets
   { const { out, code, err } = await run(installedBin, ["--smoke=boot"], 60000); const j = lastJson(out); ck("launcher: boot ok + tray + exit 0", !!(j && j.ok && j.check === "boot" && j.tray) && code === 0, JSON.stringify({ code, j, err: String(err).slice(-160) })); }
@@ -61,7 +74,7 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
   { const { out } = await run(installedBin, ["--smoke=udpath"], 60000); const j = lastJson(out); ck("launcher: --project seeds cwd + name 'wrap-it-up'", !!(j && j.ok && j.folder && path.resolve(j.folder) === path.resolve(PROJ) && j.name === "wrap-it-up"), JSON.stringify({ j })); }
 
   // 8) guard: running main.js WITHOUT --project (the installed-app case) writes no folder
-  { const electronBin = require(path.join(PROJ, "node_modules", "electron")); const { out } = await collect(spawn(electronBin, [installedMain, "--smoke=udpath", "--user-data-dir=" + tmp("ud")], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"] }), 60000); const j = lastJson(out); ck("guard: no --project ⇒ no folder written", !!(j && j.ok && !j.folder), JSON.stringify({ j })); }
+  { const { out } = await collect(spawn(devElectron, [installedMain, "--smoke=udpath", "--user-data-dir=" + tmp("ud")], { cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"] }), 60000); const j = lastJson(out); ck("guard: no --project ⇒ no folder written", !!(j && j.ok && !j.folder), JSON.stringify({ j })); }
 
   // 9) the npm-generated bin shim (.cmd on Windows) launches
   { const r = await collect(spawn(binShim, ["--smoke=boot", "--user-data-dir=" + tmp("ud")], { cwd: PROJ, stdio: ["ignore", "pipe", "pipe"], shell: true }), 60000); const j = lastJson(r.out); ck("npm bin shim launches", !!(j && j.ok && j.check === "boot"), JSON.stringify({ code: r.code, j, err: String(r.err).slice(-160) })); }
@@ -69,7 +82,21 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
   // 10) the SHIPPED engine produces a real wrap (deterministic, no network)
   { const G = tmp("git"); trash.push(G); try { execSync("git init -q", { cwd: G, stdio: "ignore" }); execSync('git config user.email t@t.t', { cwd: G, stdio: "ignore" }); execSync('git config user.name t', { cwd: G, stdio: "ignore" }); fs.writeFileSync(path.join(G, "a.txt"), "v1\n"); execSync("git add -A", { cwd: G, stdio: "ignore" }); execSync('git commit -qm init', { cwd: G, stdio: "ignore" }); fs.writeFileSync(path.join(G, "a.txt"), "v2 changed\n"); } catch {}
     const w = spawnSync("node", [engine, "wrap", "--cwd", G, "--source", "git"], { encoding: "utf8", env: { ...process.env, WRAPITUP_NO_LLM: "1", ELECTRON_RUN_AS_NODE: "1" }, timeout: 60000 });
-    const j = lastJson(w.stdout); ck("shipped engine: wrote a wrap note", !!(j && j.ok && j.file && fs.existsSync(j.file)), JSON.stringify({ status: w.status, j, err: String(w.stderr).slice(-160) })); }
+    const j = lastJson(w.stdout); ck("shipped engine: wrote a wrap note", !!(j && j.ok && j.file && fs.existsSync(j.file)), JSON.stringify({ status: w.status, j, err: String(w.stderr).slice(-160) }));
+
+    // 11) the HEADLESS remote path: engine subcommands route through the installed bin under plain
+    // node, with NO electron installed and NO override — proves `npx wrap-it-up wrap` on a devbox.
+    const h = spawnSync("node", [installedBin, "wrap", "--cwd", G, "--source", "git", "--json"], { encoding: "utf8", cwd: PROJ, env: { ...process.env, WRAPITUP_NO_LLM: "1" }, timeout: 60000 });
+    const hj = lastJson(h.stdout);
+    ck("headless: bin routes `wrap --json` without electron", !!(hj && hj.ok && hj.wrap && hj.markdown && fs.existsSync(hj.file)) && noElectron(), JSON.stringify({ status: h.status, ok: hj && hj.ok, err: String(h.stderr).slice(-160) }));
+    const s = spawnSync("node", [installedBin, "show", "--cwd", G], { encoding: "utf8", cwd: PROJ, timeout: 60000 });
+    ck("headless: `show` prints the latest note", s.status === 0 && /## ▶ Here is where to pick up/.test(String(s.stdout)), JSON.stringify({ status: s.status }));
+
+    // 12) context-aware BARE invocation: on a headless box (forced here) it must go terminal-mode —
+    // wrap the cwd and emit the JSON line (non-TTY ⇒ no prompts, no hang) — and still no electron.
+    const b = spawnSync("node", [installedBin], { encoding: "utf8", cwd: G, env: { ...process.env, WRAPITUP_FORCE_HEADLESS: "1", WRAPITUP_NO_LLM: "1" }, timeout: 60000 });
+    const bj = lastJson(b.stdout);
+    ck("headless: bare run = terminal mode (wraps cwd, no widget, no electron)", b.status === 0 && !!(bj && bj.ok && bj.file && fs.existsSync(bj.file)) && noElectron(), JSON.stringify({ status: b.status, ok: bj && bj.ok, err: String(b.stderr).slice(-160) })); }
 
   for (const d of trash) try { fs.rmSync(d, { recursive: true, force: true }); } catch {}
   console.log(fail ? `\nNPX SMOKE: ${fail} check(s) FAILED` : "\nNPX SMOKE: all checks passed");

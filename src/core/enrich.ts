@@ -104,16 +104,23 @@ export const WRAP_TOOL = {
 };
 
 // Merge the model's structured object onto the local wrap.
+// KEEP BYTE-PARALLEL across enrich.ts / enrich.northstar.ts / enrich.writing.ts — the parity test
+// (enrichParity.test.ts) locks the semantics; drift here is the bug class that shipped defect A.
 export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
   const status: Status = p && STATUSES.indexOf(p.status) >= 0 ? p.status : local.status;
-  // The resume prompt is REQUIRED in the tool schema, and rule 2/8 tell the model to return an
+  // The resume prompt is REQUIRED in the tool schema, and the rules tell the model to return an
   // EMPTY string when nothing is genuinely in progress (e.g. it refused to anchor on a crash/stale
-  // failure). So an empty string is a deliberate "no prompt" — honor it (→ null, a clean stop).
-  // Only fall back to the local draft when the model OMITTED the field entirely (not when it chose
-  // empty). The old `np ? np : local` conflated the two and resurrected the local crash-anchored
-  // prompt the model had just (correctly) rejected.
-  const hasPrompt = !!p && typeof p.suggestedNextAIPrompt === "string";
+  // failure). The raw-JSON transport (`claude -p` / kiro) may deliver that same deliberate blank
+  // as null. So ""/null = a deliberate "no prompt" — honor it (→ null, a clean stop) — and only
+  // fall back to the local draft when the model OMITTED the field entirely. The old
+  // `np ? np : local` conflated the two and resurrected the local crash-anchored prompt the model
+  // had just (correctly) rejected. One deterministic guard runs the other way: a blank returned
+  // while the note itself reports CURRENT broken evidence would discard a well-anchored draft —
+  // keep the draft and count it (blank_overridden) so misfires stay visible in provenance.
+  const gaveField = !!p && (typeof p.suggestedNextAIPrompt === "string" || p.suggestedNextAIPrompt === null);
   const np = str(p?.suggestedNextAIPrompt);
+  const suspiciousBlank = gaveField && !np && local.whatBroke.length > 0 && !!local.suggestedNextPrompt;
+  const merged = gaveField ? (np || (suspiciousBlank ? local.suggestedNextPrompt : null)) : local.suggestedNextPrompt;
   return {
     ...local,
     title: str(p?.title) || local.title,
@@ -123,9 +130,11 @@ export function applyEnrichmentObj(local: WrapUp, p: any): WrapUp {
     whatWorks: arr(p?.whatWorks, local.whatWorks),
     whatBroke: arr(p?.whatBroke, local.whatBroke),
     suggestedNextAction: str(p?.suggestedNextAction) || local.suggestedNextAction,
-    suggestedNextPrompt: hasPrompt ? (np || null) : local.suggestedNextPrompt,
+    suggestedNextPrompt: merged,
     suggestedCommitMessage: str(p?.suggestedCommitMessage) || local.suggestedCommitMessage,
     enrichment: "complete",
+    // provenance (counting instrument, never rendered): where the final prompt came from
+    promptProvenance: np ? "model" : suspiciousBlank ? "blank_overridden" : gaveField ? "placeholder" : (local.suggestedNextPrompt ? "local_draft_omitted" : "placeholder"),
   };
 }
 

@@ -13,6 +13,25 @@ import { WrapEvent, Derived } from "./types";
 // mentions a timeout (a program's own "request timed out") or an EACCES "permission denied" is NOT
 // swallowed.
 const SIGNAL_KILL_EXIT = new Set([130, 137, 143]); // 128 + SIGINT(2) / SIGKILL(9) / SIGTERM(15)
+
+// Read-only/inspection commands prove nothing about code health, so a PASSING one must never
+// supersede an earlier failure (a green `git status` after a red `npm test` does not mean the
+// tree got fixed). List registered in wrapitup-notes/REBASELINE-blindfire.md (slice 3). They
+// still count as passed runs — they just don't advance the supersede clock. Classification is
+// by the FIRST command of a compound line: deterministic, and the conservative direction (an
+// unrecognized first command keeps today's supersede behavior).
+const READONLY_BIN = new Set(["ls", "dir", "cat", "type", "head", "tail", "grep", "rg", "findstr", "find", "echo", "pwd", "which", "where"]);
+const READONLY_GIT = new Set(["status", "diff", "log", "show", "branch"]);
+function isInspectionCmd(cmd: string): boolean {
+  const words = (cmd || "").trim().split(/\s+/);
+  const bin = (words[0] || "").split(/[\\/]/).pop()!.toLowerCase().replace(/\.exe$/, "");
+  if (bin !== "git") return READONLY_BIN.has(bin);
+  for (let i = 1; i < words.length; i++) {
+    if (words[i].startsWith("-")) { if (words[i] === "-C" || words[i] === "-c") i++; continue; } // skip global flags (+ their value)
+    return READONLY_GIT.has(words[i]);
+  }
+  return false;
+}
 const NON_EXEC_TEXT = /(command timed out|request interrupted by user|interrupted by the user|tool use was rejected|user doesn'?t want to proceed|permission for this action was denied|the user aborted)/i;
 export function isNonExecutionRun(exitCode?: number, outTail?: string): boolean {
   if (typeof exitCode === "number" && SIGNAL_KILL_EXIT.has(exitCode)) return true;
@@ -94,7 +113,7 @@ export function reduceEvents(events: WrapEvent[]): Derived {
   // green) — so it's "activity, not intent": stale, must not anchor status/next-step. This
   // generalizes recoveredRuns (fail→pass of the SAME cmd) to fail→unrelated-pass.
   let lastPassT = -Infinity;
-  for (const [, r] of runs) if (r.exitCode === 0 && r.t > lastPassT) lastPassT = r.t;
+  for (const [cmd, r] of runs) if (r.exitCode === 0 && !isInspectionCmd(cmd) && r.t > lastPassT) lastPassT = r.t;
   for (const [cmd, r] of runs) {
     if (r.exitCode === 0) {
       passedRuns.push({ cmd });

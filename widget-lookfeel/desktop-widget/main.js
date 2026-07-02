@@ -82,13 +82,14 @@ function createWindow() {
   win.webContents.on('did-finish-load', () => {
     didFinishCount++;
     if (!launchedHidden()) win.show();          // reveal now; a login-launch with --hidden stays in the tray
-    const folder = targetFolder();
+    const t = wrapTarget();
     // Show "Where was I?" on launch only if there's a wrap AND it hasn't already been resumed
     // (reentryConsumed). A consumed re-entry stays collapsed across relaunch until the next wrap.
     // No project chosen yet → rest the pill on a single "Choose folder" button (onboarding). The
     // installed/login launch hits this until a folder is picked; the terminal (npx --project) seeds one.
-    if (!folder) win.webContents.send('hydrate', { noFolder: true, theme: readCfg().colorTheme || 'honey' });
-    else if (hasExistingWrap(folder) && !readCfg().reentryConsumed) win.webContents.send('hydrate', { hasSave: true, theme: readCfg().colorTheme || 'honey' });
+    // A remote entry counts by its LOCAL note namespace (that's where its wraps land).
+    if (!t) win.webContents.send('hydrate', { noFolder: true, theme: readCfg().colorTheme || 'honey' });
+    else if (hasExistingWrap(t.dir) && !readCfg().reentryConsumed) win.webContents.send('hydrate', { hasSave: true, theme: readCfg().colorTheme || 'honey' });
     win.webContents.send('set-theme', readCfg().colorTheme || 'honey');
   });
 
@@ -152,6 +153,30 @@ function runSmoke(mode) {
     const b = telemetryBlock();
     smokeLog({ ok: true, check: 'telemetry', consent: !!readCfg().telemetryConsent, hasBlock: !!b, usesDefault: !!(b && b.url === DEFAULT_TELEMETRY_URL) });
     quitApp();
+    return;
+  }
+  if (mode === 'remotewrap') {
+    // Headless drive of the FULL remote-wrap path (config pre-seeded with a remote entry by the
+    // driver; ssh faked via WRAPITUP_SSH_BIN) — proves ssh spawn → JSON parse → local persist →
+    // honest failure states without a network or a click. Same doWrapPress the button uses.
+    doWrapPress().then((r) => { smokeLog({ check: 'remotewrap', ...r }); quitApp(); })
+      .catch((e) => { smokeLog({ ok: false, check: 'remotewrap', err: String((e && e.message) || e) }); quitApp(); });
+    return;
+  }
+  if (mode === 'failrender') {
+    // Headless check of the wrap receipt's failure face: inject a failing wrap-result and read the
+    // renderer's state back — ✗ shown (.fail), walk-away dot armed (.fail-dot), reason on the tooltip.
+    const probe = () => setTimeout(() => {
+      win.webContents.send('wrap-result', { ok: false, reason: 'test failure' });
+      setTimeout(() => {
+        // Also read the dot's RESOLVED color under each theme — the warning dot is a per-theme token
+        // (semantic amber, tuned for contrast per scheme), so the three must differ and be opaque.
+        win.webContents.executeJavaScript("(function(){const w=document.getElementById('w');const out={fail:w.classList.contains('fail'),dot:w.classList.contains('fail-dot'),title:document.getElementById('saveBtn').title,dotColors:{}};for(const t of ['honey','purple','space-blue']){w.dataset.theme=t;out.dotColors[t]=getComputedStyle(document.querySelector('.save .disc'),'::after').backgroundColor;}w.dataset.theme='honey';return out;})()")
+          .then((r) => { smokeLog({ ok: true, check: 'failrender', ...r }); quitApp(); })
+          .catch((e) => { smokeLog({ ok: false, check: 'failrender', err: String((e && e.message) || e) }); quitApp(); });
+      }, 300);
+    }, 250);
+    if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
     return;
   }
   if (mode === 'render') {
@@ -273,14 +298,34 @@ function buildMenuTemplate() {
   const hasKey = !!(cfg.apiKeyEnc || cfg.apiKeyPlain);
   const ai = aiStatus();
   const aiLabel = ai === 'cli' ? 'AI: Claude CLI' : ai === 'key' ? 'AI: API key' : ai === 'kiro' ? 'AI: Kiro' : 'AI: off (local only)';
+  const target = wrapTarget();
+  const remotes = remoteProjects();
   const items = [
-    { label: folder ? `Wrapping: ${path.basename(folder)}` : 'No project — pick one…', enabled: !folder, click: folder ? undefined : () => changeFolder() },
+    { label: target ? `Wrapping: ${target.label}${target.kind === 'remote' ? ' (ssh)' : ''}` : 'No project — pick one…', enabled: !target, click: target ? undefined : () => changeFolder() },
     { type: 'separator' },
     { label: visible ? 'Hide widget' : 'Show widget', click: () => toggleWidget() },
+  ];
+  // The memo half of the wrap receipt: one calm line while the last wrap stands failed (cleared by
+  // the next success — recordWrapOutcome owns the lifecycle). Details beyond this live in widget.log.
+  if (cfg.lastWrapFail && cfg.lastWrapFail.ts) {
+    const f = cfg.lastWrapFail;
+    items.splice(1, 0, { label: `⚠ Last wrap failed ${new Date(f.ts).toTimeString().slice(0, 5)}${f.label ? ` (${f.label})` : ''} — ${String(f.reason || '').slice(0, 60)}`, enabled: false });
+  }
+  items.push(
     { label: 'Change project folder…', click: () => changeFolder() },
+    { label: 'Add remote project (SSH)…', click: () => openRemotePrompt() },
+  );
+  if (remotes.length) {
+    items.push({ label: 'Switch project', submenu: [
+      { label: `This computer${folder ? ' — ' + path.basename(folder) : ''}`, type: 'radio', enabled: !!folder, checked: !activeRemote(), click: () => setActiveRemote(null) },
+      ...remotes.map((r) => ({ label: `${r.label} (ssh)`, type: 'radio', checked: !!(activeRemote() && activeRemote().id === r.id), click: () => setActiveRemote(r.id) })),
+    ]});
+    items.push({ label: 'Remove remote project', submenu: remotes.map((r) => ({ label: r.label, click: () => removeRemoteProject(r.id) })) });
+  }
+  items.push(
     { type: 'separator' },
     { label: 'Set Claude API key…', click: () => openKeyPrompt() },
-  ];
+  );
   if (hasKey) items.push({ label: 'Clear API key', click: () => clearKey() });
   items.push(
     { label: aiLabel, enabled: false },
@@ -327,8 +372,8 @@ function trayImage() {
   } catch { return nativeImage.createEmpty(); }
 }
 function tooltipText() {
-  const folder = targetFolder();
-  return 'Wrap It Up — ' + (folder ? path.basename(folder) : 'no project');
+  const t = wrapTarget();
+  return 'Wrap It Up — ' + (t ? t.label + (t.kind === 'remote' ? ' (ssh)' : '') : 'no project');
 }
 function refreshTray() {
   if (!tray) return;
@@ -373,6 +418,7 @@ function setColorTheme(theme) {
   if (win && !win.isDestroyed())   win.webContents.send('set-theme', theme);
   if (card && !card.isDestroyed()) card.webContents.send('set-theme', theme);
   if (keyWin && !keyWin.isDestroyed()) keyWin.webContents.send('set-theme', theme);
+  if (remoteWin && !remoteWin.isDestroyed()) remoteWin.webContents.send('set-theme', theme);
   refreshTray();
 }
 // Once per install: default auto-start ON (packaged only), plus a one-time, NON-BLOCKING nudge to add
@@ -501,6 +547,36 @@ function openKeyPrompt() {
 ipcMain.on('apikey-save', (_e, v) => { saveKey(v); if (keyWin && !keyWin.isDestroyed()) keyWin.close(); });
 ipcMain.on('apikey-clear', () => { clearKey(); if (keyWin && !keyWin.isDestroyed()) keyWin.close(); });
 ipcMain.on('apikey-cancel', () => { if (keyWin && !keyWin.isDestroyed()) keyWin.close(); });
+
+// "Add remote project…" — same frameless focusable-window pattern as the key prompt. The renderer
+// (remote.html) validates the user@host:/path shape; main just splits host from path and stores it.
+let remoteWin = null;
+function openRemotePrompt() {
+  if (remoteWin && !remoteWin.isDestroyed()) { try { remoteWin.focus(); } catch { /* ignore */ } return; }
+  const W = 420, H = 268;
+  const area = screen.getPrimaryDisplay().workAreaSize;
+  remoteWin = new BrowserWindow({
+    width: W, height: H,
+    x: Math.round(area.width / 2 - W / 2), y: Math.round(area.height / 2 - H / 2),
+    frame: false, transparent: true, backgroundColor: '#00000000',
+    alwaysOnTop: true, resizable: false, skipTaskbar: true, hasShadow: false,
+    focusable: true, fullscreenable: false, maximizable: false, minimizable: false,
+    webPreferences: { nodeIntegration: true, contextIsolation: false },
+  });
+  remoteWin.setAlwaysOnTop(true, 'screen-saver');
+  remoteWin.on('closed', () => { remoteWin = null; });
+  remoteWin.webContents.on('did-finish-load', () => {
+    if (remoteWin) { remoteWin.webContents.send('set-theme', readCfg().colorTheme || 'honey'); remoteWin.show(); remoteWin.focus(); }
+  });
+  remoteWin.loadFile(path.join(__dirname, 'remote.html'));
+}
+ipcMain.on('remote-save', (_e, v) => {
+  const t = String((v && v.target) || '').trim();
+  const i = t.indexOf(':');
+  if (i > 0 && t.slice(i + 1).trim()) addRemoteProject(t.slice(0, i).trim(), t.slice(i + 1).trim(), String((v && v.label) || ''));
+  if (remoteWin && !remoteWin.isDestroyed()) remoteWin.close();
+});
+ipcMain.on('remote-cancel', () => { if (remoteWin && !remoteWin.isDestroyed()) remoteWin.close(); });
 // Opt-in anonymous telemetry (OFF by default). On first enable, mint a random per-install id (NOT
 // identifying — it only groups one install's rows). Only metadata feedback rows are ever sent
 // (perceived rating, reason chip, re-entry outcome, versions, session flags) — NEVER wrap text/code.
@@ -554,7 +630,62 @@ function readCfg() {
 function writeCfg(patch) {
   try { fs.mkdirSync(path.dirname(CFG), { recursive: true }); fs.writeFileSync(CFG, JSON.stringify({ ...readCfg(), ...patch })); } catch { /* ignore */ }
 }
-function setTarget(folder) { writeCfg({ folder }); }
+// Choosing a LOCAL folder always exits remote mode — the two are one "what am I watching" choice.
+function setTarget(folder) { writeCfg({ folder, activeRemoteId: null }); }
+
+// ---- remote projects (Stage 2): the evidence lives on another machine; the widget reaches it over
+// the USER'S OWN ssh config/agent — no credentials are ever stored or handled here. Notes fetched
+// from a remote entry are persisted locally under a per-entry namespace dir shaped exactly like a
+// project (<ns>/.wrap-it-up/wrapups/), so "Where was I?", the feedback card, and Clock-2 all run
+// the LOCAL engine on it unchanged. host/path/label live only in this config — the telemetry
+// allowlist (engine-side) structurally cannot carry them off the machine. ----
+function remoteProjects() { const r = readCfg().remoteProjects; return Array.isArray(r) ? r : []; }
+function activeRemote() {
+  const id = readCfg().activeRemoteId;
+  return id ? remoteProjects().find((r) => r && r.id === id) || null : null;
+}
+function remoteNamespace(entry) {
+  const dir = path.join(app.getPath('userData'), 'remote', entry.id);
+  try { fs.mkdirSync(path.join(dir, '.wrap-it-up', 'wrapups'), { recursive: true }); } catch { /* ignore */ }
+  return dir;
+}
+function addRemoteProject(host, remotePath, label) {
+  // Stable id from host+path: re-adding the same box/folder updates the entry instead of duplicating.
+  const id = 'r_' + require('crypto').createHash('sha1').update(host + '\n' + remotePath).digest('hex').slice(0, 10);
+  const list = remoteProjects().filter((r) => r && r.id !== id);
+  list.push({ id, host, path: remotePath, label: (label || '').trim() || host.split('@').pop() + ':' + (remotePath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || remotePath) });
+  writeCfg({ remoteProjects: list, activeRemoteId: id, lastResumedWrapId: null, lastFeedbackEventId: null, reentryConsumed: false });
+  closeCard(); refreshHydrate(); refreshTray();
+}
+function removeRemoteProject(id) {
+  const cfg = readCfg();
+  writeCfg({ remoteProjects: remoteProjects().filter((r) => r && r.id !== id), activeRemoteId: cfg.activeRemoteId === id ? null : cfg.activeRemoteId });
+  closeCard(); refreshHydrate(); refreshTray();
+}
+// Switch what the widget watches (null = back to the local folder). Same Clock-2 hygiene as
+// changeFolder: stale re-entry context must never leak across projects.
+function setActiveRemote(id) {
+  writeCfg({ activeRemoteId: id || null, lastResumedWrapId: null, lastFeedbackEventId: null, reentryConsumed: false });
+  closeCard(); refreshHydrate(); refreshTray();
+}
+
+// The widget's current watch target, local or remote. `dir` is where the notes live LOCALLY (the
+// project itself, or the remote entry's namespace) — everything downstream keys off `dir`.
+function wrapTarget() {
+  const r = activeRemote();
+  if (r) return { kind: 'remote', entry: r, dir: remoteNamespace(r), label: r.label };
+  const f = targetFolder();
+  return f ? { kind: 'local', dir: f, label: path.basename(f) } : null;
+}
+
+// Re-send the renderer's hydrate state for the CURRENT target (launch does this inline; project
+// switches call this so "Where was I?" lights up / greys out immediately).
+function refreshHydrate() {
+  if (!win || win.isDestroyed()) return;
+  const t = wrapTarget();
+  if (!t) win.webContents.send('hydrate', { noFolder: true });
+  else win.webContents.send('hydrate', { hasSave: hasExistingWrap(t.dir) && !readCfg().reentryConsumed });
+}
 
 // One-time consent before we read the Claude Code session file
 // (read first-party local files the user owns, with explicit consent).
@@ -613,11 +744,105 @@ function runFeedback(folder, event) {
 
 ipcMain.on('select-folder', () => changeFolder());   // the no-folder pill's button → reuse the picker
 
-ipcMain.on('wrap', async () => {
-  let folder = targetFolder();
+// ---- remote wrap (Stage 2): run the engine ON the devbox over the user's own ssh; the only thing
+// that crosses the wire is the wrap JSON. Honest failure is a feature: unreachable host, timeout,
+// or garbled output all render as "couldn't reach <label>" — never a stale note dressed as fresh,
+// never a fabricated one. ----
+const SSH_TIMEOUT_MS = Math.max(5_000, parseInt(process.env.WRAPITUP_SSH_TIMEOUT_MS || '', 10) || 240_000);
+const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";   // single-quote for the REMOTE shell
+function runRemoteWrap(entry) {
+  return new Promise((resolve) => {
+    // WRAPITUP_SSH_BIN: test/dev override so the whole path is verifiable headlessly with a fake ssh.
+    const sshBin = process.env.WRAPITUP_SSH_BIN || 'ssh';
+    // Per-entry command override (custom install locations); the default assumes `npm i -g
+    // wrap-it-up` on the box. BatchMode: keys/agent only — a password prompt would hang forever,
+    // and we never handle credentials. `--` stops ssh from parsing the remote command as options.
+    const remoteCmd = entry.command || `wrap-it-up wrap --cwd ${shq(entry.path)} --json`;
+    const args = ['-o', 'BatchMode=yes', entry.host, '--', remoteCmd];
+    // Test hook: a .js WRAPITUP_SSH_BIN (the fake ssh in remote-smoke) runs under node with the
+    // SAME argv a real ssh would get, so the whole path is verifiable headlessly. The extra env
+    // var is inert for a real ssh.
+    const viaNode = /\.js$/i.test(sshBin);
+    let p;
+    try {
+      p = spawn(viaNode ? process.execPath : sshBin, viaNode ? [sshBin, ...args] : args,
+        { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    } catch { return resolve({ ok: false, reason: `couldn't reach ${entry.label} (ssh not available)` }); }
+    let out = '', err = '', done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    const killer = setTimeout(() => { try { p.kill(); } catch { /* ignore */ } finish({ ok: false, reason: `couldn't reach ${entry.label} (timed out)` }); }, SSH_TIMEOUT_MS);
+    p.on('error', () => { clearTimeout(killer); finish({ ok: false, reason: `couldn't reach ${entry.label} (ssh not available)` }); });
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => {
+      clearTimeout(killer);
+      let j = null;
+      for (const line of out.trim().split('\n').reverse()) { try { j = JSON.parse(line); break; } catch { /* not the JSON line */ } }
+      if (code !== 0 || !j || !j.ok || typeof j.markdown !== 'string') {
+        return finish({ ok: false, reason: `couldn't reach ${entry.label}` + (code === 0 ? ' (no wrap came back)' : ''), detail: (err || out).slice(-300) });
+      }
+      // Persist the note LOCALLY under the entry's namespace — laid out exactly like a project, so
+      // "Where was I?" and the feedback loop run the local engine on it unchanged. The devbox keeps
+      // its own copy too (its hooks/steering still work there).
+      try {
+        const file = path.join(remoteNamespace(entry), '.wrap-it-up', 'wrapups', (j.wrapId || new Date().toISOString().replace(/[:.]/g, '-')) + '.md');
+        fs.writeFileSync(file, j.markdown, 'utf8');
+        finish({ ok: true, file, title: j.title, status: j.status, nextMove: j.nextMove, source: j.source, model: j.model || null, remote: entry.label });
+      } catch (e) {
+        finish({ ok: false, reason: `fetched from ${entry.label} but couldn't save the note locally: ` + String((e && e.message) || e) });
+      }
+    });
+  });
+}
+
+// The wrap receipt's memo half: persist the last failure so the tray/right-click menu shows one calm
+// line until the next success, and append a one-line record to the project's .wrap-it-up/widget.log
+// (the two chosen memo surfaces). A cancelled folder pick ('no folder') is a non-event, not a
+// failure. Never throws — receipt keeping must never break the wrap itself.
+function recordWrapOutcome(res) {
+  try {
+    if (res && !res.ok && res.reason === 'no folder') return;
+    const t = wrapTarget();
+    const ts = new Date();
+    if (res && res.ok) {
+      if (readCfg().lastWrapFail) writeCfg({ lastWrapFail: null });   // the trace clears on success
+      logWrapLine(t, ts, 'wrap ok');
+      return;
+    }
+    const reason = (res && res.reason) || 'unknown error';
+    writeCfg({ lastWrapFail: { ts: ts.toISOString(), reason, label: t ? t.label : '' } });
+    logWrapLine(t, ts, 'wrap FAILED — ' + reason + (res && res.detail ? '  |  ' + String(res.detail).replace(/\s+/g, ' ').slice(0, 300) : ''));
+  } catch { /* best-effort */ }
+}
+function logWrapLine(t, ts, line) {
+  if (!t) return;
+  try {
+    const dir = path.join(t.dir, '.wrap-it-up');
+    fs.mkdirSync(dir, { recursive: true });
+    const gi = path.join(dir, '.gitignore');
+    if (!fs.existsSync(gi)) fs.writeFileSync(gi, '*\n', 'utf8'); // same guard the engine writes — the log must never enter git
+    fs.appendFileSync(path.join(dir, 'widget.log'), ts.toISOString() + '  ' + line + '\n', 'utf8');
+  } catch { /* best-effort */ }
+}
+
+// One wrap press, local or remote — shared by the button IPC and the headless remotewrap smoke.
+async function doWrapPress() {
+  const res = await doWrapInner();
+  recordWrapOutcome(res);
+  refreshTray();               // the ⚠ line appears/clears with the outcome
+  return res;
+}
+async function doWrapInner() {
+  const t = wrapTarget();
+  if (t && t.kind === 'remote') {
+    const res = await runRemoteWrap(t.entry);
+    if (res && res.ok) writeCfg({ reentryConsumed: false });   // a fresh wrap re-arms "Where was I?"
+    return res;
+  }
+  let folder = t ? t.dir : null;
   if (!folder) {
     folder = await pickFolder();
-    if (!folder) return win.webContents.send('wrap-result', { ok: false, reason: 'no folder' });
+    if (!folder) return { ok: false, reason: 'no folder' };
     setTarget(folder);
   }
   // Read the session for a rich wrap once consented; otherwise fall back to git-only.
@@ -630,11 +855,16 @@ ipcMain.on('wrap', async () => {
   }
   const res = await runEngine('wrap', folder, source);
   if (res && res.ok) writeCfg({ reentryConsumed: false });   // a fresh wrap re-arms "Where was I?"
-  win.webContents.send('wrap-result', res);
-});
+  return res;
+}
+ipcMain.on('wrap', async () => { win.webContents.send('wrap-result', await doWrapPress()); });
 
 ipcMain.on('resume', async () => {
-  const folder = targetFolder();
+  // Local or remote: `dir` is where this target's notes live on THIS machine (a remote entry's
+  // namespace holds the fetched copies), so the local engine serves resume/feedback for both.
+  // Remote where-was-I never reopens project files — the note (a local copy) is the surface.
+  const t = wrapTarget();
+  const folder = t ? t.dir : null;
   if (!folder) return win.webContents.send('resume-result', { ok: false, reason: 'no folder' });
   const cfg = readCfg();
   // --prev surfaces the PRIOR note for the Clock-2 retrospective (the last note we resumed).
@@ -650,7 +880,8 @@ ipcMain.on('resume', async () => {
     openCard(
       { nextMove: res.nextMove, copied, reentry: showReentry ? { title: res.prev.title } : null },
       { folder, wrapId: res.wrapId, eventId, pressTs: new Date().toISOString(),
-        prevEventId: showReentry ? cfg.lastFeedbackEventId : null, modelUsed: res.modelUsed || null }
+        prevEventId: showReentry ? cfg.lastFeedbackEventId : null, modelUsed: res.modelUsed || null,
+        anchorVersion: res.anchorVersion || null, promptSrc: res.promptSrc || null }
     );
     // Remember this press as the next re-entry's Clock-2 target. Mark the re-entry consumed so the
     // widget collapses to 1 button and STAYS collapsed across relaunch until the next wrap re-arms it.
@@ -680,6 +911,8 @@ function writePerceived(r) {
     reason_chip: r.reason_chip || null,
     recorder_version: APP_VERSION,
     model_version: cardCtx.modelUsed || null,   // the model that ACTUALLY wrote this wrap (read back via resume); null if unknown — never a hardcoded guess
+    anchor_version: cardCtx.anchorVersion || null, // provenance cohort labels (local-only counting instrument)
+    prompt_src: cardCtx.promptSrc || null,
     session_context: {},                     // dogfood: little known at capture; log what we can later
   });
 }
