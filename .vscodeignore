@@ -14,5 +14,6 @@ tsconfig.json
 .wrap-it-up/**
 writing/**
 widget-lookfeel/**
+media/**
 *.md
 !README.md

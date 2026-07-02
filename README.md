@@ -1,6 +1,10 @@
 # Wrap It Up
 
-**One click saves your place in an AI coding session. One click brings you back.**
+**One click saves your place in an AI coding session — a short note plus the exact prompt to resume. One click brings you back.**
+
+*A tiny always-on-top desktop widget for Claude Code and Kiro (CLI or IDE) — with a lighter VS Code / Cursor button too.*
+
+<img src="media/wrap-it-up-widget.png" alt="The Wrap It Up widget — one calm button, always on top" width="307">
 
 When you step away from a Claude Code or Kiro session, git keeps your *files* — but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI, saved as plain markdown on your machine.
 
