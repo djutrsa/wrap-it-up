@@ -84,6 +84,25 @@ function transcriptEditedInside(jsonl: string, wantDir: string): boolean {
 // pick the wrong session and produce a stale, wrong wrap.
 // Returns null when nothing relevant is found (caller falls back to the git-only wrap).
 export function findTranscript(folder: string): string | null {
+  return listTranscripts(folder, 1)[0] || null;
+}
+
+// A transcript with NO assistant record isn't a session — it's residue: a `claude -p` one-shot
+// killed before its first reply (the wrap's own enrichment calls used to leave exactly these in
+// the project's slug — 2026-07-02, an empty wrap buried a real one), or a session opened and
+// closed before the model ever spoke. Residue must never win a "newest session" race.
+export function transcriptHasActivity(file: string): boolean {
+  try { return fs.readFileSync(file, "utf8").includes('"type":"assistant"'); }
+  catch { return false; }
+}
+
+// All relevant transcripts for `folder`, newest-first — same relevance rules as findTranscript
+// (it delegates here so the matching logic stays single-sourced). `limit` bounds the walk: the
+// expensive content scan (b) only runs for ancestor-cwd sessions, and we stop as soon as `limit`
+// matches are in hand. The posthumous-wrap path passes 2 — the newest match may be the CURRENT
+// session's transcript, which it excludes itself, so the newest-non-current is always in the
+// first two.
+export function listTranscripts(folder: string, limit = Infinity): string[] {
   const want = norm(folder);
 
   // Every transcript across all project dirs, newest first.
@@ -99,20 +118,21 @@ export function findTranscript(folder: string): string | null {
       }
     }
   } catch {
-    return null; // no projects dir
+    return []; // no projects dir
   }
   all.sort((a, b) => b.mtime - a.mtime);
 
-  // Walk newest → oldest; return the first relevant session. The expensive content scan (b) only
-  // runs for ancestor-cwd sessions, and we stop at the first match — usually the very newest.
+  const out: string[] = [];
   for (const c of all) {
+    if (out.length >= limit) break;
     const cwd = readCwd(c.file);
     if (!cwd) continue;
     const ncwd = norm(cwd);
-    if (ncwd === want) return c.file;
-    if (isAncestorOrEqual(ncwd, want) && transcriptEditedInside(c.file, want)) return c.file;
+    if (ncwd !== want && !(isAncestorOrEqual(ncwd, want) && transcriptEditedInside(c.file, want))) continue;
+    if (!transcriptHasActivity(c.file)) continue; // residue, not a session — see above
+    out.push(c.file);
   }
-  return null;
+  return out;
 }
 
 const langOf = (p: string): string => (p.split(".").pop() || "").toLowerCase();

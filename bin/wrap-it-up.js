@@ -71,7 +71,9 @@ function headlessFrontDoor() {
   // Already automatic here? Then we're done — this run was just a manual wrap.
   const settings = path.join(cwd, ".claude", "settings.json");
   let installed = false;
-  try { installed = fs.readFileSync(settings, "utf8").includes("wrap-it-up hook "); } catch { /* not installed */ }
+  // Both hook-command generations count as installed: legacy bare `wrap-it-up hook session-*`
+  // and the 0.0.19+ resolved `node "<…cli.js>" hook session-*` (the armed-net form).
+  try { installed = /\bhook session-(end|start)\b/.test(fs.readFileSync(settings, "utf8")); } catch { /* not installed */ }
   if (installed || !process.stdin.isTTY) return;
 
   console.log("\nWant this automatic? Ending a Claude Code session in this folder would save a wrap");

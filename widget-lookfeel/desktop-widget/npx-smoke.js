@@ -67,8 +67,16 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
   // 5) launcher boots the widget (tray decodes, clean exit) — proves engine-path geometry + assets
   { const { out, code, err } = await run(installedBin, ["--smoke=boot"], 60000); const j = lastJson(out); ck("launcher: boot ok + tray + exit 0", !!(j && j.ok && j.check === "boot" && j.tray) && code === 0, JSON.stringify({ code, j, err: String(err).slice(-160) })); }
 
-  // 6) menu builds headlessly
-  { const { out } = await run(installedBin, ["--smoke=menudump"], 60000); const j = lastJson(out); ck("launcher: menu builds (items present)", !!(j && j.ok && j.check === "menudump" && Array.isArray(j.items) && j.items.length > 3), JSON.stringify({ n: j && j.items && j.items.length })); }
+  // 6) menu builds headlessly (+ carries the auto-wrap checkbox for the seeded local project)
+  { const { out } = await run(installedBin, ["--smoke=menudump"], 60000); const j = lastJson(out);
+    ck("launcher: menu builds (items present)", !!(j && j.ok && j.check === "menudump" && Array.isArray(j.items) && j.items.length > 3), JSON.stringify({ n: j && j.items && j.items.length }));
+    const aw = j && Array.isArray(j.items) ? j.items.find((i) => /^Auto-wrap this project/.test(String(i.label || ""))) : null;
+    ck("menu: auto-wrap checkbox present + unchecked on a fresh project", !!(aw && aw.type === "checkbox" && aw.checked === false), JSON.stringify({ aw })); }
+
+  // 6b) the checkbox's real path (dialog skipped; the smoke is the consent): widget → engine
+  // `hooks install/uninstall --yes` → state verified from the settings file on disk. Install must
+  // pass the engine's armed-net dry-run; uninstall must restore the project byte-clean.
+  { const { out } = await run(installedBin, ["--smoke=hookstoggle"], 120000); const j = lastJson(out); ck("hooks toggle: install arms + uninstall restores (via widget)", !!(j && j.ok && j.check === "hookstoggle" && j.on && !j.off), JSON.stringify({ j })); }
 
   // 7) --project seeds the cwd as the watched folder + identity unified to 'wrap-it-up'
   { const { out } = await run(installedBin, ["--smoke=udpath"], 60000); const j = lastJson(out); ck("launcher: --project seeds cwd + name 'wrap-it-up'", !!(j && j.ok && j.folder && path.resolve(j.folder) === path.resolve(PROJ) && j.name === "wrap-it-up"), JSON.stringify({ j })); }

@@ -12,11 +12,22 @@
 import * as fs from "fs";
 import * as path from "path";
 
-// The hook commands written into settings. `wrap-it-up` must be on PATH (npm i -g); the installer
-// warns when it isn't. Both read the Claude Code hook payload (cwd etc.) from stdin.
-export const SESSION_END_CMD = "wrap-it-up hook session-end";
-export const SESSION_START_CMD = "wrap-it-up hook session-start";
-const CMD_MARK = "wrap-it-up hook "; // any hook command containing this is OURS (install/uninstall key)
+// The hook commands written into settings, resolved ABSOLUTE at install time (armed net): the old
+// bare `wrap-it-up` assumed a global bin on PATH, so an npx-only user consented and the net
+// silently never armed. `node "<cli.js>"` points at the cli.js sitting NEXT TO this compiled
+// module — which exists in every layout that can run this code (dev repo out/, global install,
+// npx cache, the widget's bundled engine). Both commands read the hook payload from stdin.
+export function resolveHookCommand(sub: "session-end" | "session-start"): string {
+  const cli = path.join(__dirname, "cli.js");
+  if (fs.existsSync(cli)) return `node "${cli}" hook ${sub}`;
+  return `wrap-it-up hook ${sub}`; // out-of-tree fallback — the install dry-run decides if it fires
+}
+export const SESSION_END_CMD = resolveHookCommand("session-end");
+export const SESSION_START_CMD = resolveHookCommand("session-start");
+// Ours = a command that runs OUR hook entry point, in either generation: the resolved
+// `node "<…cli.js>" hook session-*` or the legacy bare `wrap-it-up hook session-*` (still
+// recognized so uninstall/re-verify keep working on pre-0.0.19 installs).
+const CMD_RE = /\bhook session-(end|start)\b/;
 
 export interface HookEdit {
   file: string;
@@ -40,7 +51,9 @@ export function wrapItUpHookConfig(): Record<string, unknown[]> {
   };
 }
 
-const isOurs = (h: any): boolean => h && h.type === "command" && typeof h.command === "string" && h.command.includes(CMD_MARK);
+const isOurs = (h: any): boolean =>
+  h && h.type === "command" && typeof h.command === "string" && CMD_RE.test(h.command) &&
+  (h.command.includes("wrap-it-up") || h.command.includes("cli.js"));
 const groupHasOurs = (g: any): boolean => !!(g && Array.isArray(g.hooks) && g.hooks.some(isOurs));
 const render = (obj: unknown): string => JSON.stringify(obj, null, 2) + "\n";
 
@@ -106,6 +119,64 @@ export function planClaudeHooksUninstall(folder: string): HookEdit {
   if (!changed) return { file, before: text, after: text, changed: false };
   const after = Object.keys(obj).length ? render(obj) : null;
   return { file, before: text, after, changed: true };
+}
+
+// Is the `wrap-it-up` bin itself on PATH? Legacy (pre-0.0.19) installs invoke it by name, so this
+// is how a legacy hook command is judged live or dead.
+export function hasWrapItUpOnPath(): boolean {
+  const exts = process.platform === "win32" ? ["", ".cmd", ".ps1", ".exe"] : [""];
+  for (const d of (process.env.PATH || "").split(path.delimiter)) {
+    if (!d) continue;
+    for (const e of exts) {
+      try { if (fs.existsSync(path.join(d, "wrap-it-up" + e))) return true; } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
+
+// The script path inside a resolved `node "<path>" hook session-*` command (null for the legacy
+// bare form or anything hand-edited).
+const commandScript = (cmd: string): string | null => {
+  const m = cmd.match(/^node "(.+)" hook session-(?:end|start)$/);
+  return m ? m[1] : null;
+};
+
+// Is this installed command verifiably DEAD (its target can no longer run)? Resolved form: the
+// script file is gone (pruned npx cache, moved tree). Legacy bare form: `wrap-it-up` is not on
+// PATH. Anything else that is still ours but hand-customized is left alone — never rewrite what
+// we can't judge.
+function commandLooksDead(cmd: string): boolean {
+  const script = commandScript(cmd);
+  if (script) return !fs.existsSync(script);
+  if (/^wrap-it-up hook session-(end|start)$/.test(cmd)) return !hasWrapItUpOnPath();
+  return false;
+}
+
+// Compute the re-arm edit (armed net, run on every engine invocation — CLI and widget alike): our
+// hooks whose command is verifiably dead get re-pointed at THIS engine's resolved command.
+// Maintenance of an install the user already consented to — never adds an event that isn't there,
+// never touches foreign hooks, no-op when everything can still fire or when there's nothing ours.
+export function planClaudeHooksReverify(folder: string): HookEdit {
+  const file = claudeSettingsPath(folder);
+  const { text, obj } = readSettings(file);
+  if (text === null || obj === null) return { file, before: text, after: text, changed: false };
+  let changed = false;
+  const hooks = obj.hooks && typeof obj.hooks === "object" && !Array.isArray(obj.hooks) ? obj.hooks : null;
+  if (hooks) {
+    for (const event of Object.keys(hooks)) {
+      if (!Array.isArray(hooks[event])) continue;
+      for (const g of hooks[event]) {
+        if (!g || !Array.isArray(g.hooks)) continue;
+        for (const h of g.hooks) {
+          if (!isOurs(h) || !commandLooksDead(h.command)) continue;
+          h.command = resolveHookCommand(h.command.includes("session-end") ? "session-end" : "session-start");
+          changed = true;
+        }
+      }
+    }
+  }
+  if (!changed) return { file, before: text, after: text, changed: false };
+  return { file, before: text, after: render(obj), changed: true };
 }
 
 // Apply a planned edit. Deleting also removes a now-empty .claude/ dir (created by us on install).

@@ -69,8 +69,11 @@ export function callKiroCli(system: string, user: string, model?: string): Promi
     const args = ["chat", prompt, "--no-interactive", "--trust-tools="];
     if (model && /^[\w.\-:]+$/.test(model)) args.push("--model", model);
 
+    // cwd = tmpdir, NEVER the project (same reasoning as the claude -p transport): a kiro-cli run
+    // in the project folder both tags its session record with the project cwd (future wrap-source
+    // pollution) and picks up the project's .kiro/steering files into the enrichment prompt.
     let child;
-    try { child = spawn(bin, args, { shell: false, env: process.env }); }
+    try { child = spawn(bin, args, { shell: false, env: process.env, cwd: os.tmpdir() }); }
     catch (e) { return reject(e); }
 
     let out = "", err = "";

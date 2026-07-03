@@ -22,11 +22,15 @@
 //        -> session-end wraps quietly; session-start prints the bounded re-entry hand-off
 //   node out/cli.js hooks install|uninstall [--agent claude|kiro] [--yes]
 //        -> consented, idempotent install of the zero-click loop (see src/hooks.ts)
+//   node out/cli.js enrich-pending <wrap.md>            (internal — spawned detached by hooks)
+//        -> re-enriches a `pending` note in place from its capture sidecar; the hook that wrote
+//        the note dies with its terminal, this child survives it (see spawnDetachedEnrich)
 
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as readline from "readline";
-import { execSync, spawn } from "child_process";
+import { execSync, spawn, spawnSync } from "child_process";
 import { buildLocalWrap, renderWrapMarkdown, ANCHOR_VERSION } from "./core/wrap";
 import { selectEnrich } from "./core/modes";
 import { scanDocs } from "./core/scanDocs";
@@ -36,12 +40,13 @@ import { redact } from "./core/redact";
 import { appendFeedbackEvent, patchReentryOutcome, appendTriage, appendRegeneration, summarizeFeedback, wrapIdFromFile, readEventById } from "./core/feedback";
 import { anonymize, sendTelemetry } from "./core/telemetry";
 import { callClaudeTool } from "./llm";
-import { resolveSource, SessionSource, transcriptParsedEmpty } from "./sources";
+import { resolveSource, SessionSource, SOURCES, transcriptParsedEmpty } from "./sources";
+import { listTranscripts } from "./claudeCode";
 import { hasKiroCli, callKiroCli } from "./kiroModel";
 import {
-  planClaudeHooksInstall, planClaudeHooksUninstall, applyEdit, wrapItUpHookConfig,
-  SESSION_END_CMD, SESSION_START_CMD, kiroSteeringPath, kiroSteeringContent,
-  writeKiroSteering, hasKiroSteering, removeKiroSteering,
+  planClaudeHooksInstall, planClaudeHooksUninstall, planClaudeHooksReverify, applyEdit,
+  wrapItUpHookConfig, resolveHookCommand, SESSION_END_CMD, SESSION_START_CMD, kiroSteeringPath,
+  kiroSteeringContent, writeKiroSteering, hasKiroSteering, removeKiroSteering,
 } from "./hooks";
 
 function readGit(folder: string): SessionContext["git"] {
@@ -186,9 +191,13 @@ function runClaudeCli(modelArg: string, effort: string, system: string, user: st
     // Keep this call LEAN: `--safe-mode` skips MCP servers / hooks / CLAUDE.md / skills (the cold-start
     // cost), and `--tools ""` disables built-in tools so the model answers directly instead of
     // wandering (reading files, running commands) — which is what made it take ~90s.
+    // cwd = tmpdir, NEVER the project: `claude -p` writes a transcript into its cwd's project
+    // slug, so an enrichment run in the project folder plants residue that the next "newest
+    // session" resolution mistakes for a real session (the 2026-07-02 self-burial). In tmpdir
+    // the residue lands in a slug no wrap will ever look at.
     let child;
     try {
-      child = spawn(`claude -p --output-format json --safe-mode --tools ""${modelFlag}`, { shell: true, env });
+      child = spawn(`claude -p --output-format json --safe-mode --tools ""${modelFlag}`, { shell: true, env, cwd: os.tmpdir() });
     } catch (e) {
       return reject(e);
     }
@@ -354,12 +363,27 @@ function readFolderMode(folder: string): string {
   return "";
 }
 
-async function doWrap(folder: string, source: string): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string; warning?: string }> {
+// `opts.transcript` wraps an EXPLICIT transcript instead of re-resolving (the posthumous path
+// must wrap the DEAD session's file — re-resolving would find the current one). `opts.skipEnrich`
+// leaves the note as the honest local draft (enrichment pending, exactly like having no provider)
+// so a hook-fired wrap stays snappy; the caller hands the enrichment to a detached
+// `enrich-pending` child (spawnDetachedEnrich) that survives the hook's own death.
+// `opts.skipIfEmpty` (hook-fired wraps only) returns null instead of writing when NOTHING was
+// captured — no session events, no conversation, no uncommitted git changes. An automatic wrap
+// with nothing to say must say nothing: on 2026-07-02 an auto-fired empty note became "latest"
+// and buried a real wrap written 2 seconds earlier. Explicit wraps still write the honest empty
+// note (the user clicked; silence would read as a failed click). All default off — behavior for
+// existing callers is byte-identical.
+async function doWrap(
+  folder: string,
+  source: string,
+  opts?: { transcript?: { src: SessionSource; file: string }; skipEnrich?: boolean; skipIfEmpty?: boolean }
+): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string; warning?: string } | null> {
   let ctx: SessionContext | null = null;
   let usedSource = "git";
   let warning: string | undefined;
   if (source !== "git") {
-    const hit = resolveSource(folder, source);
+    const hit = (opts && opts.transcript) || resolveSource(folder, source);
     if (hit) {
       ctx = buildCtxFromTranscript(folder, hit.file, hit.src);
       usedSource = hit.src.name;
@@ -373,6 +397,15 @@ async function doWrap(folder: string, source: string): Promise<{ file: string; w
     }
   }
   if (!ctx) ctx = buildCtx(folder); // git-only fallback (no session found)
+
+  if (opts && opts.skipIfEmpty) {
+    // A conversation only counts if the assistant ever replied: a lone queued user prompt (e.g.
+    // a one-shot killed before its first answer) parses to one user turn but nothing happened.
+    const replies = ctx.conversation ? ctx.conversation.filter((t) => t.role === "assistant").length : 0;
+    const changed = (ctx.git && ctx.git.changedFiles ? ctx.git.changedFiles.length : 0) +
+      ctx.derived.created.length + ctx.derived.touched.length;
+    if (!ctx.events.length && !replies && !changed) return null; // nothing captured — see contract above
+  }
 
   // DOMAIN MODE. Two EXPLICIT opt-ins, never content sniffing: the WRAPITUP_MODE env var
   // (highest precedence), else a committed `.wrapitup-mode` marker file at `folder` or any
@@ -395,11 +428,16 @@ async function doWrap(folder: string, source: string): Promise<{ file: string; w
   }
   const file = path.join(dir, new Date().toISOString().replace(/[:.]/g, "-") + ".md");
   fs.writeFileSync(file, renderWrapMarkdown(local, ctx), "utf8"); // local-first: never lost
+  // The capture sidecar is written BEFORE enrichment, not after: when enrichment dies with its
+  // process (2026-07-03: a SessionEnd hook killed by the closing terminal left a `pending` note
+  // with NO sidecar — nothing could ever polish it), the capture must already be on disk so the
+  // detached enricher or a later regenerate can still ground on it. Same ctx either way (local-only).
+  writeCtxSidecar(file, ctx);
 
-  const { wrap, err, model } = await enrich(ctx, local);
+  const { wrap, err, model }: { wrap: WrapUp; err?: string; model?: string } =
+    opts && opts.skipEnrich ? { wrap: local } : await enrich(ctx, local);
   const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model) + provenanceMarker(wrap, ctx.mode);
   fs.writeFileSync(file, renderWrapMarkdown(wrap, ctx) + tail, "utf8");
-  writeCtxSidecar(file, ctx); // persist the capture so a later regenerate can re-enrich it (local-only)
   refreshKiroSteering(folder); // keep an OPTED-IN steering file true (no-op unless it exists)
   return { file, wrap, usedSource, model, warning };
 }
@@ -480,6 +518,113 @@ function latestWrap(folder: string): string | undefined {
   }
 }
 
+// When was this wrap written? Its basename IS its creation time (an ISO stamp with : and .
+// flattened to -), so parse that back; a foreign filename falls back to the file's mtime, and an
+// undatable wrap reads as Infinity — i.e. "newer than everything", which fails SAFE for the
+// posthumous check below (no wrap fires off a timestamp we couldn't trust).
+function wrapTimeMs(file: string): number {
+  const m = path.basename(file).match(/^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.md$/);
+  if (m) return Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+  try { return fs.statSync(file).mtimeMs; } catch { return Infinity; }
+}
+
+// Is this note still awaiting enrichment? Only the local draft's frontmatter says
+// `enrichment: pending`; complete/failed notes had their full chance in a surviving process and
+// are never auto-retried (an explicit regenerate covers those).
+function wrapIsPending(file: string): boolean {
+  try { return /^enrichment: pending$/m.test(fs.readFileSync(file, "utf8")); } catch { return false; }
+}
+
+// Enrichment must not die with the process that wrote the note. A SessionEnd hook is a child of a
+// terminal that is ALREADY closing — on 2026-07-03 Windows killed it ~½s after the local write, so
+// the note stayed `enrichment: pending` forever and the next session start injected the
+// recorder-grade husk — and even a graceful hook is capped far under one enrichment (~2½ min
+// observed). So hook-fired wraps write local-first (invariant #2) and hand the single consented
+// enrichment call (invariant #3 — same call, same consent, just a process that survives) to a
+// DETACHED child that rewrites the note in place. WRAPITUP_NO_LLM keeps tests and opted-out runs
+// spawn-free, matching enrich()'s own kill switch.
+function spawnDetachedEnrich(wrapFile: string): void {
+  if (process.env.WRAPITUP_NO_LLM === "1") return;
+  try {
+    spawn(process.execPath, [__filename, "enrich-pending", wrapFile], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+  } catch { /* the local note still stands — never lose a wrap */ }
+}
+
+// The detached half of a hook-fired wrap: re-enrich a `pending` note IN PLACE from its capture
+// sidecar (same reuse contract as doRegenerate — the capture was already redacted before it was
+// written). Idempotent and collision-safe by construction: exits quietly when the note is no
+// longer pending (someone polished or regenerated it first), when another enricher holds a fresh
+// lock, or when there is no sidecar to ground on. With no provider configured the local note
+// simply stands, still pending — exactly enrich()'s no-provider contract.
+const ENRICH_LOCK_TTL_MS = 10 * 60 * 1000; // a killed enricher's lock goes stale after this
+async function doEnrichPending(wrapFile: string): Promise<void> {
+  const file = path.resolve(wrapFile);
+  if (!wrapIsPending(file)) return;
+  const lock = file + ".enriching";
+  try { if (Date.now() - fs.statSync(lock).mtimeMs < ENRICH_LOCK_TTL_MS) return; } catch { /* no lock — proceed */ }
+  try { fs.writeFileSync(lock, new Date().toISOString(), "utf8"); } catch { /* best effort */ }
+  try {
+    const ctx = readCtxSidecar(file);
+    if (!ctx) return; // nothing safe to re-enrich — the local note stands
+    const local = buildLocalWrap(ctx);
+    const { wrap, err, model } = await enrich(ctx, local);
+    if (wrap.enrichment === "pending") return; // no provider ran — leave the note untouched
+    if (!wrapIsPending(file)) return; // a regenerate got there while we enriched — never clobber it
+    const tail = (err ? `\n<!-- AI enrichment failed: ${err.slice(0, 200)} -->\n` : "") + modelMarker(model) + provenanceMarker(wrap, ctx.mode);
+    fs.writeFileSync(file, renderWrapMarkdown(wrap, ctx) + tail, "utf8");
+    refreshKiroSteering(path.dirname(path.dirname(path.dirname(file)))); // wrapups → .wrap-it-up → project
+  } finally {
+    try { fs.unlinkSync(lock); } catch { /* already gone */ }
+  }
+}
+
+// Posthumous wrap — the X-close gap (wrapitup-notes/Posthumous-Wrap-Plan-v1.md). Claude Code's
+// SessionEnd hook does NOT fire on an abrupt terminal close (X button, SIGHUP, shutdown): hooks
+// are child processes of a parent that is already dead. So at session START, look for a session
+// that died unwrapped — a transcript for this folder, NOT the current session's, written after
+// the newest wrap — and wrap it right here, before the hand-off injection (which then picks the
+// fresh note up by itself). Consent class: the session-boundary `hooks install` opt-in the user
+// already gave (invariant #1) — a boundary trigger, never idle detection, no new dialog.
+async function maybePosthumousWrap(folder: string, payload: any): Promise<void> {
+  // The current session's transcript_path is the exclusion key — without it, a naive "newest
+  // transcript newer than newest wrap" would posthumous-wrap the brand-new session itself on
+  // every startup. A hook payload without it (older Claude Code) gets no detection at all: fail safe.
+  const current = payload && typeof payload.transcript_path === "string" ? payload.transcript_path : "";
+  if (!current) return;
+  const same = (a: string, b: string): boolean => {
+    const ra = path.resolve(a), rb = path.resolve(b);
+    return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+  };
+
+  // Newest non-current transcript per source. Claude Code needs the explicit exclusion (the
+  // current session may already be on disk, mtime = now); the Kiro adapters cannot be the current
+  // session — this hook only fires from Claude Code — so their newest match is used as-is.
+  const candidates: { src: SessionSource; file: string; mtime: number }[] = [];
+  const mtimeOf = (f: string): number => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+  const cc = SOURCES.find((s) => s.name === "claude-code");
+  const ccFile = cc ? listTranscripts(folder, 2).find((f) => !same(f, current)) : undefined;
+  if (cc && ccFile) candidates.push({ src: cc, file: ccFile, mtime: mtimeOf(ccFile) });
+  const kiroHit = resolveSource(folder, "kiro");
+  if (kiroHit && !same(kiroHit.file, current)) candidates.push({ ...kiroHit, mtime: mtimeOf(kiroHit.file) });
+  const best = candidates.sort((a, b) => b.mtime - a.mtime)[0];
+  if (!best) return;
+
+  // A clean shutdown writes the SessionEnd wrap AFTER the transcript's last line, so normally
+  // wrapTime > transcript mtime and this stays quiet; the margin absorbs clock skew. The wrap this
+  // path writes is itself newer than the dead transcript, so a second startup finds nothing —
+  // idempotent by construction. No wrap at all + a non-current transcript ⇒ also recover it.
+  const wrapFile = latestWrap(folder);
+  if (best.mtime <= (wrapFile ? wrapTimeMs(wrapFile) : -Infinity) + 2000) return;
+
+  // Wrap the dead session's EXPLICIT transcript (re-resolving would find the current one), local
+  // only: enrichment is skipped so session start stays snappy (this injection blocks startup) —
+  // the caller's pending-note check then hands the polish to a detached enricher.
+  // skipIfEmpty: a dead transcript that parses to nothing must not manufacture an empty "latest"
+  // note over a real one — the existing hand-off stands and the notice below stays honest.
+  const r = await doWrap(folder, best.src.name, { transcript: { src: best.src, file: best.file }, skipEnrich: true, skipIfEmpty: true });
+  if (r) process.stderr.write(`[wrap-it-up] the previous ${best.src.name} session ended without a wrap — recovered it\n`);
+}
+
 // The bounded re-entry hand-off: what a new agent session gets injected at start (Claude Code
 // SessionStart hook stdout) and what the Kiro steering file carries. Invariant: a HARD char
 // ceiling and the SAME shape every time, no matter how big the wrap is — anything placed into an
@@ -501,8 +646,14 @@ function buildReentryInjection(folder: string): string | null {
     `Summary: ${clip(summaryM ? summaryM[1].trim() : "", 400) || "—"}`,
     `Next move: ${clip(grab(md, /\*\*Suggested next move:\*\*\s*\n>\s*(.+)/), 300) || "—"}`,
     `Suggested next AI prompt: ${clip(extractNextPrompt(md), 700) || "—"}`,
-    `Full note: ${path.relative(folder, file) || file}`,
   ];
+  // Honesty over polish: a note whose enrichment hasn't completed is injected as the thin local
+  // capture it is — say so, and point at the full note, which a detached enricher may be
+  // polishing right now (session-start spawns one for a pending latest note before this runs).
+  if (/^enrichment: pending$/m.test(md)) {
+    lines.push("Note: AI enrichment hasn't finished for this note — the summary above is the local capture only. A background retry may polish the full note within a few minutes; re-read it if this hand-off looks thin.");
+  }
+  lines.push(`Full note: ${path.relative(folder, file) || file}`);
   const out = lines.join("\n");
   return out.length > INJECT_CEILING ? out.slice(0, INJECT_CEILING) : out;
 }
@@ -586,17 +737,44 @@ function confirm(question: string): Promise<boolean> {
   });
 }
 
-// Is the `wrap-it-up` bin itself on PATH? The installed hook commands invoke it by name, so warn
-// at install time when it isn't (e.g. running via npx) instead of failing silently at session end.
-function hasWrapItUpOnPath(): boolean {
-  const exts = process.platform === "win32" ? ["", ".cmd", ".ps1", ".exe"] : [""];
-  for (const d of (process.env.PATH || "").split(path.delimiter)) {
-    if (!d) continue;
-    for (const e of exts) {
-      try { if (fs.existsSync(path.join(d, "wrap-it-up" + e))) return true; } catch { /* ignore */ }
-    }
+// Armed-net dry run: fire `cmd` exactly as Claude Code would (through a shell, hook payload on
+// stdin) with the WRAPITUP_HOOK_VERIFY guard set, which makes OUR hook entry point print a marker
+// and exit before doing anything — zero side effects. Returns null when the net verifiably arms,
+// else a short failure reason. The marker check matters: a wrong command could still exit 0.
+const HOOK_VERIFY_MARK = "wrap-it-up hook armed";
+function verifyHookCommand(cmd: string, folder: string): string | null {
+  try {
+    const r = spawnSync(cmd, {
+      shell: true,
+      input: JSON.stringify({ cwd: folder }),
+      env: { ...process.env, WRAPITUP_HOOK_VERIFY: "1" },
+      timeout: 20_000,
+      encoding: "utf8",
+    });
+    if (r.error) return String((r.error as any).message || r.error);
+    if (r.status !== 0) return `exit ${r.status}: ${String(r.stderr || "").trim().slice(0, 200)}`;
+    if (!String(r.stdout || "").includes(HOOK_VERIFY_MARK)) return "the command ran but did not reach the Wrap It Up CLI";
+    return null;
+  } catch (e: any) {
+    return String(e?.message || e);
   }
-  return false;
+}
+
+// Armed-net re-verify, run on every engine invocation (the widget shells out here, so it's
+// covered too): if this project's consented hooks point at a command that can no longer run — a
+// pruned npx cache, an uninstalled global bin, a legacy bare name with nothing on PATH — re-point
+// them at THIS engine. Maintenance of an install the user already approved, never a new consent.
+// The replacement must itself prove it fires; on any doubt the settings stay untouched.
+function reverifyClaudeHooks(folder: string): void {
+  const edit = planClaudeHooksReverify(folder);
+  if (!edit.changed) return;
+  const dead = verifyHookCommand(resolveHookCommand("session-end"), folder);
+  if (dead === null) {
+    applyEdit(edit);
+    process.stderr.write(`[wrap-it-up] re-armed auto-wrap hooks in ${edit.file} (the previous command could no longer run)\n`);
+  } else {
+    process.stderr.write(`[wrap-it-up] the auto-wrap hooks in ${edit.file} can no longer run and no working replacement verified (${dead}) — re-run \`wrap-it-up hooks install\`\n`);
+  }
 }
 
 // `hooks install|uninstall [--agent claude|kiro] [--yes]` — the consent gate for the zero-click
@@ -662,11 +840,22 @@ async function doHooks(folder: string, args: string[]): Promise<void> {
   say(`SessionEnd        → \`${SESSION_END_CMD}\`   (writes a wrap when a session ends — nothing else)`);
   say(`SessionStart      → \`${SESSION_START_CMD}\` (prints your latest hand-off into the new session)`);
   if (!(await gate("Write these hooks?"))) return say("cancelled — nothing written.");
+  // Armed net: prove the exact command we are about to install actually fires (shell → node →
+  // this CLI) BEFORE writing it, and REFUSE if it doesn't. A user who consents and then trusts
+  // the auto-wrap for weeks must never discover at re-entry time that the net silently never
+  // armed — that was the pre-0.0.19 bare-`wrap-it-up`-on-PATH bug.
+  const dead = verifyHookCommand(SESSION_END_CMD, folder);
+  if (dead !== null) {
+    process.stderr.write(
+      `refusing to install: the hook command did not fire (${dead})\n` +
+      `  command: ${SESSION_END_CMD}\n` +
+      "  Fix the environment (is `node` on PATH?) and re-run `wrap-it-up hooks install`. Nothing was written.\n"
+    );
+    process.exitCode = 1;
+    return;
+  }
   applyEdit(edit);
   say("Installed. End a Claude Code session here → a wrap is saved; start one → it opens with your hand-off.");
-  if (!hasWrapItUpOnPath()) {
-    process.stderr.write("warning: `wrap-it-up` is not on PATH — the hooks will not fire. Install it globally first: npm i -g wrap-it-up\n");
-  }
 }
 
 async function main(): Promise<void> {
@@ -675,10 +864,19 @@ async function main(): Promise<void> {
   const ci = args.indexOf("--cwd");
   const folder = ci >= 0 && args[ci + 1] ? path.resolve(args[ci + 1]) : process.cwd();
 
+  // Armed-net re-verify on every engine command that works a folder (`hook` proves itself by
+  // firing; `hooks` is the explicit management flow). Cheap: one settings read, and the dry-run
+  // spawn only happens when a dead command was actually found.
+  if (cmd === "wrap" || cmd === "show" || cmd === "resume" || cmd === "regenerate" || cmd === "feedback") {
+    try { reverifyClaudeHooks(folder); } catch { /* never block the command the user asked for */ }
+  }
+
   if (cmd === "wrap") {
     const si = args.indexOf("--source");
     const source = si >= 0 && args[si + 1] ? args[si + 1] : "auto";
-    const { file, wrap, usedSource, model, warning } = await doWrap(folder, source);
+    const res = await doWrap(folder, source);
+    if (!res) return; // unreachable (explicit wraps never pass skipIfEmpty) — but never crash on it
+    const { file, wrap, usedSource, model, warning } = res;
     if (args.includes("--quiet")) return; // hook mode: the note on disk is the whole output
     const md = fs.readFileSync(file, "utf8");
     const nextMove = grab(md, /\*\*Suggested next move:\*\*\s*\n>\s*(.+)/) || wrap.suggestedNextAction;
@@ -705,6 +903,12 @@ async function main(): Promise<void> {
     if (args.includes("--json")) process.stdout.write(JSON.stringify({ ok: true, file, wrapId: wrapIdFromFile(file), markdown: md }) + "\n");
     else process.stdout.write(md);
   } else if (cmd === "hook") {
+    // Armed-net dry run (hooks install / re-verify): prove the installed command string reaches
+    // THIS entry point. Print the marker and exit before touching anything — zero side effects.
+    if (process.env.WRAPITUP_HOOK_VERIFY === "1") {
+      process.stdout.write(HOOK_VERIFY_MARK + "\n");
+      return;
+    }
     // Claude Code hook entry points. The hook payload (cwd etc.) arrives as JSON on stdin; a bare
     // manual invocation (TTY stdin) skips the read and falls back to --cwd / process.cwd().
     const sub = args[1];
@@ -716,14 +920,44 @@ async function main(): Promise<void> {
     if (sub === "session-end") {
       // Exit 0 no matter what: an auto-wrap that fails must never disturb the session it rides on.
       try {
-        await doWrap(hookCwd, "auto");
+        // Wrap THIS session's transcript (payload.transcript_path), not "the newest for the
+        // folder": when a terminal quits with several sessions open, every SessionEnd fires at
+        // once, and re-resolving newest made later hooks wrap whatever file landed last —
+        // on 2026-07-02 that was the first wrap's own enrichment residue, not a session.
+        // No usable payload (older Claude Code / manual invocation) keeps the auto-resolve.
+        const cc = SOURCES.find((s) => s.name === "claude-code");
+        const tp = payload && typeof payload.transcript_path === "string" ? payload.transcript_path : "";
+        const own = cc && tp && fs.existsSync(tp) ? { src: cc, file: tp } : undefined;
+        // Local capture only, then hand enrichment to a detached child: this hook's own process is
+        // racing a closing terminal (and the hook timeout), and inline enrichment lost that race
+        // on 2026-07-03 — the note froze as an unenriched husk and became the next hand-off.
+        const r = await doWrap(hookCwd, "auto", { transcript: own, skipEnrich: true, skipIfEmpty: true });
+        if (!r) process.stderr.write("[wrap-it-up] session-end: nothing captured — no wrap written, the previous note stands\n");
+        else spawnDetachedEnrich(r.file);
       } catch (e: any) {
         process.stderr.write("[wrap-it-up] session-end wrap failed: " + String(e?.message || e) + "\n");
       }
       return;
     }
     if (sub === "session-start") {
+      // First, recover a session that died unwrapped (the X-close gap) — same exit-0-no-matter-
+      // what posture as session-end: a recovery that fails must never disturb the session it
+      // rides on, and the previous hand-off below still stands.
+      try {
+        await maybePosthumousWrap(hookCwd, payload);
+      } catch (e: any) {
+        process.stderr.write("[wrap-it-up] posthumous wrap failed: " + String(e?.message || e) + "\n");
+      }
+      // Self-heal: a latest note still awaiting enrichment — the posthumous local note just
+      // written above, or the residue of a session-end enricher that died mid-flight — gets a
+      // detached re-enrich now. The lock inside enrich-pending makes this idempotent (a child
+      // already working the same note wins), so firing it on every startup is safe and cheap.
+      try {
+        const lw = latestWrap(hookCwd);
+        if (lw && wrapIsPending(lw)) spawnDetachedEnrich(lw);
+      } catch { /* the hand-off below still stands */ }
       // stdout is injected into the new session's context — bounded by buildReentryInjection.
+      // A posthumous wrap above is now the latest note, so the injection carries it by itself.
       let inj: string | null = null;
       try { inj = buildReentryInjection(hookCwd); } catch { inj = null; }
       if (inj) process.stdout.write(inj + "\n");
@@ -857,6 +1091,14 @@ async function main(): Promise<void> {
     process.stdout.write(
       JSON.stringify({ ok: true, file: res.file, wrapId: res.wrapId, title, status: res.wrap?.status, nextMove, nextPrompt }) + "\n"
     );
+  } else if (cmd === "enrich-pending") {
+    // Internal: the detached child spawned by hook-fired wraps (see spawnDetachedEnrich). Takes
+    // the wrap file path directly — the project folder is derived from it, never re-resolved.
+    if (!args[1]) {
+      process.stderr.write("usage: cli.js enrich-pending <wrap.md>\n");
+      process.exit(2);
+    }
+    await doEnrichPending(args[1]);
   } else {
     process.stderr.write("usage: cli.js wrap|show|resume|feedback|regenerate|hook|hooks --cwd <folder>\n");
     process.exit(2);

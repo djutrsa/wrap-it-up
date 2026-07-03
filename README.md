@@ -64,13 +64,13 @@ npx wrap-it-up show    # prints your latest note
 Want the loop to close itself? Install the hand-off hooks once per project:
 
 ```bash
-npm i -g wrap-it-up                     # hooks call `wrap-it-up` by name, so install it globally first
+npm i -g wrap-it-up                     # or stay on `npx wrap-it-up …` — either works
 wrap-it-up hooks install                # Claude Code: end a session → a wrap is saved;
                                         #              start one → it opens with your latest hand-off
 wrap-it-up hooks install --agent kiro   # Kiro: keeps a small steering file carrying your latest hand-off
 ```
 
-It shows you the exact change before writing anything and asks first; `wrap-it-up hooks uninstall` removes exactly what it added. The AI-polished wording works through your existing `claude` login, an `ANTHROPIC_API_KEY`, or your Kiro login — and without any of those you still get the plain, grounded note.
+It shows you the exact change before writing anything and asks first; `wrap-it-up hooks uninstall` removes exactly what it added. The installer proves the hook actually fires before writing it (and refuses if it can't), so the safety net you think you have is the one you have. Killed the terminal instead of ending the session? The next session start notices, wraps the dead session from its transcript, and hands you *that* note. The AI-polished wording works through your existing `claude` login, an `ANTHROPIC_API_KEY`, or your Kiro login — and without any of those you still get the plain, grounded note.
 
 Using VS Code over Remote-SSH? The in-editor button runs on the remote host too (it's a workspace extension), so the recorder, your repo, and your notes stay together on the box.
 

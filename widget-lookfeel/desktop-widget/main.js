@@ -140,6 +140,23 @@ function runSmoke(mode) {
     quitApp();
     return;
   }
+  if (mode === 'hookstoggle') {
+    // Headless drive of the menu checkbox's REAL path (dialog skipped — the smoke driver is the
+    // consent): install the auto-wrap hooks into the watched project through the frozen engine
+    // (incl. its armed-net dry-run), verify from the settings file on disk, then uninstall and
+    // verify the byte-clean restore. Proves widget → engine → hooks wiring without a click.
+    (async () => {
+      const folder = targetFolder();
+      if (!folder) { smokeLog({ ok: false, check: 'hookstoggle', err: 'no folder' }); quitApp(); return; }
+      const r1 = await applyAutoWrapHooks(folder, true);
+      const on = hasAutoWrapHooks(folder);
+      const r2 = await applyAutoWrapHooks(folder, false);
+      const off = hasAutoWrapHooks(folder);
+      smokeLog({ ok: on && !off, check: 'hookstoggle', on, off, installErr: String(r1.err || '').slice(-200), uninstallErr: String(r2.err || '').slice(-200) });
+      quitApp();
+    })();
+    return;
+  }
   if (mode === 'udpath') {
     // Headless probe for the npx tests: report the resolved userData dir (identity parity) and the
     // currently-watched folder (proves --project seeding wrote it, or that nothing wrote without it).
@@ -315,6 +332,13 @@ function buildMenuTemplate() {
     { label: 'Change project folder…', click: () => changeFolder() },
     { label: 'Add remote project (SSH)…', click: () => openRemotePrompt() },
   );
+  // The zero-click loop, one checkbox instead of a CLI visit: Claude Code hooks that wrap when a
+  // session ends and hand off when one starts (incl. recovering a session killed without a wrap).
+  // Local projects only — a remote's hooks belong on its own host. State is read fresh from the
+  // project's settings file every time the menu builds, never parroted from widget config.
+  if (folder && !activeRemote()) {
+    items.push({ label: 'Auto-wrap this project (Claude Code)', type: 'checkbox', checked: hasAutoWrapHooks(folder), click: (it) => { toggleAutoWrapHooks(folder, it.checked); } });
+  }
   if (remotes.length) {
     items.push({ label: 'Switch project', submenu: [
       { label: `This computer${folder ? ' — ' + path.basename(folder) : ''}`, type: 'radio', enabled: !!folder, checked: !activeRemote(), click: () => setActiveRemote(null) },
@@ -724,6 +748,70 @@ async function runEngine(cmd, folder, source, extraArgs) {
     p.on('close', () => { try { resolve(JSON.parse(out.trim().split('\n').filter(Boolean).pop())); } catch { resolve({ ok: false }); } });
     p.on('error', () => resolve({ ok: false, reason: 'spawn failed' }));
   });
+}
+
+// ---- auto-wrap hooks from the widget (the menu checkbox). The ENGINE owns all the logic —
+// consent gating aside, this is exactly `wrap-it-up hooks install|uninstall --yes`: same absolute
+// commands, same armed-net dry-run that refuses if the hook can't fire, same surgical uninstall. ----
+
+// Does this project's settings file carry our hooks (either command generation)? Same recognition
+// the npm bin shim uses. Read from disk on every call — verify state, don't parrot labels.
+function hasAutoWrapHooks(folder) {
+  try { return /\bhook session-(end|start)\b/.test(fs.readFileSync(path.join(folder, '.claude', 'settings.json'), 'utf8')); }
+  catch { return false; }
+}
+
+// The doer, dialog-free (smoke drives it directly): run the engine's own consented flow with
+// --yes, because the consent already happened (dialog for the human, the smoke driver for tests).
+function applyAutoWrapHooks(folder, wantOn) {
+  return new Promise((resolve) => {
+    if (!fs.existsSync(ENGINE)) return resolve({ code: -1, out: '', err: 'engine missing' });
+    let out = '', err = '', p;
+    try {
+      p = spawn(process.execPath, [ENGINE, 'hooks', wantOn ? 'install' : 'uninstall', '--yes', '--cwd', folder],
+        { cwd: folder, env: spawnEnv() });
+    } catch (e) { return resolve({ code: -1, out: '', err: String((e && e.message) || e) }); }
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => resolve({ code, out, err }));
+    p.on('error', (e) => resolve({ code: -1, out, err: String((e && e.message) || e) }));
+  });
+}
+
+// The menu click: consent dialog first (names the exact file, says exactly what the two hooks do —
+// the widget's mirror of the CLI's show-then-ask), then apply, then verify the RESULT from the
+// settings file. Success is silent (the checkbox now tells the truth); failure gets an honest
+// dialog carrying the engine's own reason (e.g. the armed-net refusal when the hook can't fire).
+async function toggleAutoWrapHooks(folder, wantOn) {
+  const file = path.join(folder, '.claude', 'settings.json');
+  const r = await dialog.showMessageBox(win, wantOn ? {
+    type: 'question', buttons: ['Add hooks', 'Cancel'], defaultId: 0, cancelId: 1,
+    title: 'Wrap It Up — auto-wrap this project?',
+    message: 'Save a wrap automatically when a Claude Code session ends here?',
+    detail:
+      'This adds two hooks to ' + file + ':\n\n' +
+      '• session end → saves a wrap note (same as the Wrap button, local first)\n' +
+      '• session start → opens the new session with your latest hand-off — and if the ' +
+      'previous session was killed without a wrap (closed terminal, crash), recovers a note from ' +
+      'its transcript first.\n\n' +
+      'The hook command is test-fired before anything is written. Nothing else changes; uncheck ' +
+      'anytime to remove exactly what this added.',
+  } : {
+    type: 'question', buttons: ['Remove hooks', 'Cancel'], defaultId: 0, cancelId: 1,
+    title: 'Wrap It Up — stop auto-wrapping?',
+    message: 'Remove the auto-wrap hooks from this project?',
+    detail: 'Removes exactly what Wrap It Up added to ' + file + ' — everything else there stays untouched. Sessions here will no longer wrap themselves.',
+  });
+  if (r.response !== 0) { refreshTray(); return; } // declined — rebuild so the checkbox snaps back
+  const res = await applyAutoWrapHooks(folder, wantOn);
+  if (hasAutoWrapHooks(folder) !== wantOn) {
+    dialog.showMessageBox(win, {
+      type: 'warning', title: 'Wrap It Up',
+      message: wantOn ? 'Could not add the auto-wrap hooks.' : 'Could not remove the auto-wrap hooks.',
+      detail: String(res.err || res.out || 'unknown error').trim().slice(-400),
+    });
+  }
+  refreshTray();
 }
 
 // Fire-and-forget feedback write: pipe one JSON event to `cli.js feedback` on stdin (no
