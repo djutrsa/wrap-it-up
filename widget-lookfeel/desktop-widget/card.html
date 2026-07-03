@@ -133,7 +133,7 @@
   <div class="card" id="card">
     <button class="close" id="close" title="Dismiss" aria-label="Dismiss">✕</button>
 
-    <div class="restart"><span class="arrow">▶</span><span>Here's where to pick up</span></div>
+    <div class="restart"><span class="arrow">▶</span><span>Here is where to pick up</span></div>
     <p class="move" id="move">—</p>
     <div class="hint-actions">
       <button class="more" id="more" aria-expanded="false">show more</button>
@@ -294,7 +294,7 @@
       thanksEl.classList.add('show');
       requestAnimationFrame(reportSize);
       clearTimeout(regenSafety);
-      regenSafety = setTimeout(() => { thanksEl.textContent = 'thanks — logged.'; ipcRenderer.send('card-close'); }, 130000);
+      regenSafety = setTimeout(() => { thanksEl.textContent = 'rewrite failed, but your feedback was logged.'; ipcRenderer.send('card-close'); }, 130000);
     }
     // The engine re-did the wrap (main already re-copied the improved next-prompt). Silently swap the
     // hint, confirm "updated", then close. On a no-op (cost guard) / failure, fall back to "logged".
@@ -305,7 +305,7 @@
         copiedEl.hidden = false;
         thanksEl.textContent = 'note rewritten ✓';
       } else {
-        thanksEl.textContent = 'thanks — logged.';
+        thanksEl.textContent = 'rewrite failed, but your feedback was logged.';
       }
       requestAnimationFrame(reportSize);
       setTimeout(() => ipcRenderer.send('card-close'), 1100);

@@ -239,7 +239,11 @@ console.log("enrich-pending test:");
     });
     check("session-start hands off a pending note WITH the honesty line (local capture only)", () => {
       assert.strictEqual(r.status, 0, r.stderr);
-      assert.ok(String(r.stdout).includes("AI enrichment hasn't finished"), "no pending notice in the injection:\n" + r.stdout);
+      const out = JSON.parse(String(r.stdout)); // hook JSON: context for the agent + a visible cue
+      assert.strictEqual(out.hookSpecificOutput?.hookEventName, "SessionStart");
+      const ctx = String(out.hookSpecificOutput?.additionalContext || "");
+      assert.ok(ctx.includes("AI polish hasn't finished"), "no pending notice in the injection:\n" + ctx);
+      assert.ok(String(out.systemMessage || "").includes("still finishing"), "the visible cue hides the pending state:\n" + r.stdout);
     });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

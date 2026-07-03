@@ -72,7 +72,7 @@
 <body>
   <div class="card">
     <div class="title">Claude API key</div>
-    <div class="sub">Stored encrypted on this machine. Used only to write your wrap-ups — your key never goes anywhere except Anthropic.</div>
+    <div class="sub">Stored on this machine — encrypted when your OS supports it. Used only to write your notes — your key never goes anywhere except Anthropic.</div>
     <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" />
     <div class="row">
       <span class="status" id="status">AI: —</span>
@@ -103,6 +103,7 @@
     ipcRenderer.on('key-data', (_e, d) => {
       const label = d && d.status === 'cli' ? 'AI: Claude CLI'
         : d && d.status === 'key' ? 'AI: using your API key'
+        : d && d.status === 'kiro' ? 'AI: Kiro — no key needed'
         : 'AI: off — add a key for AI wraps';
       statusEl.textContent = label;
       if (d && d.present) { clearBtn.classList.add('show'); input.placeholder = '•••••••• (a key is saved — type to replace)'; }

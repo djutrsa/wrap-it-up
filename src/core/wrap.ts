@@ -267,6 +267,9 @@ export function renderWrapMarkdown(w: WrapUp, ctx: SessionContext): string {
   const fmt = (ms: number) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) : "?");
   const li = (arr: string[]) => (arr.length ? arr.map((x) => `- ${x}`).join("\n") : "- —");
   const chatAware = !!(ctx.conversation && ctx.conversation.length);
+  // Persisted "always git only" gets a HEADER line, not just the footer — a quieter note must read
+  // as the user's chosen posture at a glance, never as a broken capture. Absent ⇒ byte-identical.
+  const sessionOffLine = ctx.sessionReadingOff ? "\n**Session reading off — git evidence only.**\n" : "";
   return `---
 schemaVersion: 1
 source: wrap-it-up-recorder
@@ -277,7 +280,7 @@ span: ${fmt(ctx.span.start)} -> ${fmt(ctx.span.end)}
 ---
 
 # ${w.title}
-
+${sessionOffLine}
 ## ▶ Here is where to pick up
 
 **Suggested next move:**

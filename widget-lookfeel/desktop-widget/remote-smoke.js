@@ -7,7 +7,9 @@
 //   garbage → honest "couldn't reach … (no wrap came back)" (never a fabricated note)
 //   down    → honest "couldn't reach …" on a refused connection
 //   hang    → the timeout fires (honest failure, bounded wait), and a RETRY after failure succeeds
-// Plus: the seeded config shows up in the menu (menudump) as the active (ssh) project.
+// Plus: the seeded config shows up in the menu (menudump) as the active (ssh) project, and the
+// stored session-reading consent governs the ssh path (persisted "always git only" → the remote
+// command carries --source git --session-off and the fetched note says so in its header).
 const { spawnSync, spawn, execSync } = require("child_process");
 const path = require("path");
 const os = require("os");
@@ -61,7 +63,8 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
     const md = saved ? fs.readFileSync(j.file, "utf8") : "";
     ck("remote wrap: fetched + persisted under the entry's local namespace", !!saved, JSON.stringify({ j, err: String(err).slice(-200) }));
     ck("remote wrap: the local copy is the real note (pick-up section present)", /## ▶ Here is where to pick up/.test(md));
-    ck("remote wrap: result is labeled with the entry, not a path", !!(j && j.remote === "fakebox" && j.title)); }
+    ck("remote wrap: result is labeled with the entry, not a path", !!(j && j.remote === "fakebox" && j.title));
+    ck("consent on: no 'session reading off' mark on the note", !!md && !/Session reading off/.test(md)); }
 
   // 2) "Where was I?" on the remote entry = the LOCAL engine on the namespace copy
   { const r = spawnSync(process.execPath, [ENGINE, "resume", "--cwd", NS], { encoding: "utf8", timeout: 30000 });
@@ -107,7 +110,9 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
     const j = lastJson(out);
     const labels = j && j.items ? j.items.map((i) => i.label) : [];
     ck("menu: active remote shown + switch/remove present", j && j.ok && labels.includes("Wrapping: fakebox (ssh)") && labels.includes("Switch project") && labels.includes("Remove remote project"), JSON.stringify({ labels }));
-    ck("menu: no stale ⚠ line after recovery", !labels.some((l) => /Last wrap failed/.test(l)), JSON.stringify({ labels })); }
+    ck("menu: no stale ⚠ line after recovery", !labels.some((l) => /Last wrap failed/.test(l)), JSON.stringify({ labels }));
+    const rd = j && j.items ? j.items.find((i) => i.label === "Read AI session when wrapping") : null;
+    ck("menu: 'Read AI session' toggle present + reflects the seeded consent", !!(rd && rd.type === "checkbox" && rd.checked === true), JSON.stringify({ rd })); }
 
   // 8) the receipt's failure face in the renderer: inject ok:false → ✗ shown, dot armed, reason on
   //    tooltip — and the dot's resolved color follows the theme (3 distinct, opaque per-theme ambers)
@@ -117,6 +122,19 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
     const dc = (j && j.dotColors) || {};
     const vals = ["honey", "purple", "space-blue"].map((t) => dc[t]);
     ck("failrender: dot color is theme-relative (3 distinct opaque values)", vals.every((v) => v && !/rgba?\(0, 0, 0, 0\)/.test(v)) && new Set(vals).size === 3, JSON.stringify({ dotColors: dc })); }
+
+  // 9) consent governs the WIRE: with the persisted "Always git only" choice, the remote command
+  //    carries --source git --session-off (fake-ssh validates + forwards it), the wrap comes back
+  //    git-sourced, and the fetched note says so in its HEADER — the ssh path can no longer bypass
+  //    the stored answer.
+  { const before = notesDir().length;
+    fs.writeFileSync(path.join(UD, "wrapitup-widget.json"), JSON.stringify({ ...cfgNow(), sessionConsent: false }));
+    const { out, err } = await run("ok");
+    const j = lastJson(out);
+    const files = notesDir().sort();
+    const md = j && j.ok && files.length === before + 1 ? fs.readFileSync(path.join(NS, ".wrap-it-up", "wrapups", files[files.length - 1]), "utf8") : "";
+    ck("consent off: remote wrap goes git-only over ssh", !!(j && j.ok && j.source === "git"), JSON.stringify({ j: j && { ok: j.ok, source: j.source, reason: j.reason }, err: String(err).slice(-200) }));
+    ck("consent off: the note's header carries the honest mark", /\*\*Session reading off — git evidence only\.\*\*/.test(md), JSON.stringify({ mdHead: md.slice(0, 260) })); }
 
   for (const d of trash) try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
   console.log(fail ? `\nREMOTE SMOKE: ${fail} check(s) FAILED` : "\nREMOTE SMOKE: all checks passed");

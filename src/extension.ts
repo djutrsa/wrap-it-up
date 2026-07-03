@@ -94,7 +94,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("wrapItUp.setKey", async () => {
       const key = await vscode.window.showInputBox({
         title: "Wrap It Up — Claude API key",
-        prompt: "Paste your Anthropic API key. Stored in VS Code secret storage, never written to a file.",
+        prompt: "Paste your Anthropic API key. Stored in VS Code secret storage (OS-encrypted) — never in your settings or your repo.",
         password: true,
         ignoreFocusOut: true,
       });
@@ -113,7 +113,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("wrapItUp.listWraps", async () => {
       const items = listWraps(folder);
       if (!items.length) { vscode.window.showInformationMessage("Wrap It Up: no wraps yet."); return; }
-      const pick = await vscode.window.showQuickPick(items, { title: "Wrap It Up — recent wraps", placeHolder: "Open a past wrap-up" });
+      const pick = await vscode.window.showQuickPick(items, { title: "Wrap It Up — recent wraps", placeHolder: "Open a past wrap-up note" });
       if (pick) { const doc = await vscode.workspace.openTextDocument(pick.file); await vscode.window.showTextDocument(doc, { preview: true }); }
     }),
     vscode.commands.registerCommand("wrapItUp.resume", () => resumeFlow(folder)),

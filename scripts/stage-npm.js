@@ -47,7 +47,7 @@ const electronVersion = String((rootPkg.devDependencies && rootPkg.devDependenci
 const manifest = {
   name: "wrap-it-up",
   version: rootPkg.version,
-  description: "One-click session wrap-up for AI-assisted coding — save your place when your brain quits.",
+  description: "One click wraps an AI coding session into a short re-entry note you can trust — what changed, what works, what broke, plus a paste-ready next prompt — saved as local markdown. Desktop widget for Claude Code and Kiro (CLI or IDE), plus a VS Code / Cursor button. It never commits, pushes, or acts for you.",
   license: "MIT",
   repository: rootPkg.repository,
   bin: { "wrap-it-up": "bin/wrap-it-up.js" },

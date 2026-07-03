@@ -131,7 +131,9 @@ console.log("posthumous wrap test:");
     const newest = wraps(proj)[1];
     check("…the injection hands off the RECOVERED session, grounded in its evidence", () => {
       assert.notStrictEqual(idOf(newest), idOf(oldWrap));
-      assert.ok(String(r1.stdout).includes(idOf(newest)), "injection does not reference the fresh wrap:\n" + r1.stdout);
+      const out = JSON.parse(String(r1.stdout)); // hook JSON: context for the agent + a visible cue
+      assert.ok(String(out.hookSpecificOutput?.additionalContext || "").includes(idOf(newest)), "injection does not reference the fresh wrap:\n" + r1.stdout);
+      assert.ok(String(out.systemMessage || "").includes("recovered"), "the visible cue doesn't announce the recovery:\n" + r1.stdout);
       const md = fs.readFileSync(path.join(proj, ".wrap-it-up", "wrapups", newest), "utf8");
       assert.ok(md.includes("posthumous-target.ts"), "note not grounded in the dead session's evidence");
       assert.ok(!md.includes("unrelated-new-work.ts"), "note leaked the CURRENT session's evidence");

@@ -54,7 +54,7 @@ function headlessFrontDoor() {
     try { j = JSON.parse(line); break; } catch { /* not the JSON line */ }
   }
   if (!j || !j.ok) {
-    process.stderr.write("Wrap It Up: could not write a wrap here.\n" + String(r.stderr || "").slice(-400) + "\n");
+    process.stderr.write("Wrap It Up: couldn't write a note here — nothing was saved. Details:\n" + String(r.stderr || "").slice(-400) + "\n");
     process.exit(1);
   }
   if (!process.stdout.isTTY) {
@@ -66,6 +66,7 @@ function headlessFrontDoor() {
   console.log("  " + j.title + "  [" + j.status + "]");
   if (j.nextMove) console.log("  Next move: " + j.nextMove);
   console.log("  Note: " + j.file);
+  console.log("  When you're back: `npx wrap-it-up show` re-prints it.");
   if (j.warning) console.log("  (heads-up: " + j.warning + ")");
 
   // Already automatic here? Then we're done — this run was just a manual wrap.
@@ -76,8 +77,9 @@ function headlessFrontDoor() {
   try { installed = /\bhook session-(end|start)\b/.test(fs.readFileSync(settings, "utf8")); } catch { /* not installed */ }
   if (installed || !process.stdin.isTTY) return;
 
-  console.log("\nWant this automatic? Ending a Claude Code session in this folder would save a wrap");
-  console.log("by itself, and new sessions would start already knowing where you left off.");
+  console.log("\nWant this automatic? End a Claude Code session in this folder and a wrap saves itself;");
+  console.log("new sessions start already knowing where you left off.");
+  console.log("(Two hooks in .claude/settings.json — you'll see the exact change and confirm first; undo anytime with one command.)");
   // Hand the terminal to the engine's own consent flow: it prints the exact JSON and asks y/N.
   const h = spawnSync(process.execPath, [ENGINE, "hooks", "install", "--cwd", cwd], { stdio: "inherit" });
   if (h.status === 0) console.log("(Undo anytime: `wrap-it-up hooks uninstall`.)");
@@ -114,7 +116,8 @@ function resolveElectron() {
   try { return req(); } catch { /* not there yet — install below */ }
 
   const pin = electronPin();
-  console.error(`Wrap It Up: first run — downloading the Electron runtime (~150MB, one time; cached in ${runtime})…`);
+  console.error(`Wrap It Up: first run — downloading the widget's Electron runtime (~150MB, one time; cached in ${runtime}).`);
+  console.error("Don't want the download? Ctrl-C — `npx wrap-it-up wrap` writes your note with no download.");
   fs.mkdirSync(runtime, { recursive: true });
   // npm is a .cmd shim on Windows → run through a shell; single command string avoids DEP0190.
   // The only interpolations are our own runtime path and the sanitized pin.

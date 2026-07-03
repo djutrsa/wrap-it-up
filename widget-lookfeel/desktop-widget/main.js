@@ -337,7 +337,7 @@ function buildMenuTemplate() {
   // Local projects only — a remote's hooks belong on its own host. State is read fresh from the
   // project's settings file every time the menu builds, never parroted from widget config.
   if (folder && !activeRemote()) {
-    items.push({ label: 'Auto-wrap this project (Claude Code)', type: 'checkbox', checked: hasAutoWrapHooks(folder), click: (it) => { toggleAutoWrapHooks(folder, it.checked); } });
+    items.push({ label: 'Auto-wrap on session end (Claude Code)', type: 'checkbox', checked: hasAutoWrapHooks(folder), click: (it) => { toggleAutoWrapHooks(folder, it.checked); } });
   }
   if (remotes.length) {
     items.push({ label: 'Switch project', submenu: [
@@ -355,7 +355,11 @@ function buildMenuTemplate() {
     { label: aiLabel, enabled: false },
     { type: 'separator' },
     { label: 'Start at login', type: 'checkbox', checked: cfg.openAtLogin === true, click: (it) => setOpenAtLogin(it.checked) },
-    { label: 'Open wrap-up in editor', type: 'checkbox', checked: cfg.openWrapInEditor !== false, click: (it) => setOpenWrapInEditor(it.checked) },
+    { label: 'Open note on pick-up', type: 'checkbox', checked: cfg.openWrapInEditor !== false, click: (it) => setOpenWrapInEditor(it.checked) },
+    // The revocable face of session-reading consent: checked = the persisted yes; unchecked covers
+    // both "always git only" and never-asked (the dialog still asks on the first wrap). Toggling
+    // writes an explicit true/false — an intent action, exactly what's allowed to persist.
+    { label: 'Read AI session when wrapping', type: 'checkbox', checked: cfg.sessionConsent === true, click: (it) => writeCfg({ sessionConsent: !!it.checked }) },
     { label: 'Share anonymous usage data', type: 'checkbox', checked: cfg.telemetryConsent === true, click: (it) => setTelemetryConsent(it.checked) },
     { label: 'Color Theme', submenu: [
       { label: 'Honey (default)', type: 'radio', checked: (cfg.colorTheme || 'honey') === 'honey', click: () => setColorTheme('honey') },
@@ -364,7 +368,7 @@ function buildMenuTemplate() {
     ]},
     // Which AI session to read. 'Auto' uses the most-recent session across tools — convenient, but it
     // can grab the wrong one when two agents share a folder. Pin Claude Code or Kiro to be unambiguous.
-    { label: 'Session source', submenu: [
+    { label: 'AI session to read', submenu: [
       { label: 'Auto (newest)', type: 'radio', checked: (cfg.wrapSource || 'auto') === 'auto',  click: () => setWrapSource('auto') },
       { label: 'Claude Code',   type: 'radio', checked: cfg.wrapSource === 'claude-code',        click: () => setWrapSource('claude-code') },
       { label: 'Kiro',          type: 'radio', checked: cfg.wrapSource === 'kiro',               click: () => setWrapSource('kiro') },
@@ -454,7 +458,7 @@ function firstRunInit() {
   if (!cfg.aiNudgeShown && aiStatus() === 'off') {
     writeCfg({ aiNudgeShown: true });
     if (process.platform === 'win32' && tray) {
-      try { tray.displayBalloon({ title: 'Wrap It Up', content: 'Wraps work offline as-is. For AI-polished summaries, right-click the tray → add a Claude API key.' }); } catch { /* ignore */ }
+      try { tray.displayBalloon({ title: 'Wrap It Up', content: 'Wraps are saving locally as-is — but the AI-polished note is the full product: a real summary of your session plus a sharper paste-ready next prompt. Right-click the tray → Set Claude API key… to turn it on.' }); } catch { /* ignore */ }
     }
   }
 }
@@ -711,25 +715,42 @@ function refreshHydrate() {
   else win.webContents.send('hydrate', { hasSave: hasExistingWrap(t.dir) && !readCfg().reentryConsumed });
 }
 
-// One-time consent before we read the Claude Code session file
-// (read first-party local files the user owns, with explicit consent).
-const hasConsent = () => readCfg().sessionConsent === true;
+// Consent before we read the AI session file (read first-party local files the user owns, with
+// explicit consent). Three answers: yes (persists), git only THIS TIME (never persists — a single
+// fried-moment decline must not silently become forever), always git only (persists, revocable
+// via the "Read AI session" menu toggle). Esc/dismiss = this time only.
 async function askConsent() {
   const r = await dialog.showMessageBox(win, {
     type: 'question',
-    buttons: ['Use my session', 'Git only'],
+    buttons: ['Use my session', 'Git only this time', 'Always git only'],
     defaultId: 0,
     cancelId: 1,
     title: 'Wrap It Up — read this session?',
-    message: 'Use your Claude Code session for a truer wrap?',
+    message: 'Use your AI session for a more accurate note?',
     detail:
       'To tell you what actually worked and broke, Wrap It Up reads this project’s ' +
-      'Claude Code session file (the commands it ran and the files it changed). It is a ' +
-      'local file on your machine — nothing is scraped from a running app. The only thing ' +
-      'that can leave your machine is the optional AI summary, with secrets best-effort ' +
-      'redacted first. If you decline, it falls back to a git-only wrap.',
+      'AI session file (Claude Code or Kiro): your conversation with the AI, the commands ' +
+      'it ran, and the files it changed. It is a file on the machine the session ran on — ' +
+      'nothing is scraped from a running app. The only thing a wrap sends off this machine ' +
+      'is the optional AI polish request — a digest of that session, secrets best-effort ' +
+      'redacted first. (Anonymous usage stats are a separate, off-by-default toggle — ' +
+      'never your code, prompts, or notes.)\n\n' +
+      '“Git only this time” wraps from git evidence alone and asks again next wrap. ' +
+      '“Always git only” is remembered — change it anytime with “Read AI session when wrapping” in the menu.',
   });
-  return r.response === 0;
+  return r.response === 0 ? 'yes' : r.response === 2 ? 'never' : 'once';
+}
+// Tri-state stored consent: true = read the session, false = the persisted "Always git only",
+// anything else = never answered → ask now. Returns true | false | 'once' ('once' = git-only for
+// THIS wrap only, nothing persisted). Shared by the local AND remote wrap paths — the stored
+// choice governs every wrap, including over ssh.
+async function resolveSessionConsent() {
+  const c = readCfg().sessionConsent;
+  if (c === true || c === false) return c;
+  const choice = await askConsent();
+  if (choice === 'yes') { writeCfg({ sessionConsent: true }); return true; }
+  if (choice === 'never') { writeCfg({ sessionConsent: false }); return false; }
+  return 'once';
 }
 async function pickFolder() {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: 'Wrap It Up — pick the project to wrap' });
@@ -737,7 +758,7 @@ async function pickFolder() {
 }
 async function runEngine(cmd, folder, source, extraArgs) {
   return new Promise((resolve) => {
-    if (!fs.existsSync(ENGINE)) return resolve({ ok: false, reason: 'engine missing' });
+    if (!fs.existsSync(ENGINE)) return resolve({ ok: false, reason: 'note engine missing (reinstall Wrap It Up)' });
     let out = '';
     const args = [ENGINE, cmd, '--cwd', folder];
     if (source) args.push('--source', source);
@@ -746,7 +767,7 @@ async function runEngine(cmd, folder, source, extraArgs) {
       { cwd: folder, env: spawnEnv() });
     p.stdout.on('data', (d) => (out += d));
     p.on('close', () => { try { resolve(JSON.parse(out.trim().split('\n').filter(Boolean).pop())); } catch { resolve({ ok: false }); } });
-    p.on('error', () => resolve({ ok: false, reason: 'spawn failed' }));
+    p.on('error', () => resolve({ ok: false, reason: "couldn't start the note engine" }));
   });
 }
 
@@ -790,7 +811,7 @@ async function toggleAutoWrapHooks(folder, wantOn) {
     message: 'Save a wrap automatically when a Claude Code session ends here?',
     detail:
       'This adds two hooks to ' + file + ':\n\n' +
-      '• session end → saves a wrap note (same as the Wrap button, local first)\n' +
+      '• session end → saves a wrap note from the ending session’s transcript (written locally first; AI polish follows in the background)\n' +
       '• session start → opens the new session with your latest hand-off — and if the ' +
       'previous session was killed without a wrap (closed terminal, crash), recovers a note from ' +
       'its transcript first.\n\n' +
@@ -838,14 +859,17 @@ ipcMain.on('select-folder', () => changeFolder());   // the no-folder pill's but
 // never a fabricated one. ----
 const SSH_TIMEOUT_MS = Math.max(5_000, parseInt(process.env.WRAPITUP_SSH_TIMEOUT_MS || '', 10) || 240_000);
 const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";   // single-quote for the REMOTE shell
-function runRemoteWrap(entry) {
+function runRemoteWrap(entry, gitOnlySuffix) {
   return new Promise((resolve) => {
     // WRAPITUP_SSH_BIN: test/dev override so the whole path is verifiable headlessly with a fake ssh.
     const sshBin = process.env.WRAPITUP_SSH_BIN || 'ssh';
     // Per-entry command override (custom install locations); the default assumes `npm i -g
     // wrap-it-up` on the box. BatchMode: keys/agent only — a password prompt would hang forever,
     // and we never handle credentials. `--` stops ssh from parsing the remote command as options.
-    const remoteCmd = entry.command || `wrap-it-up wrap --cwd ${shq(entry.path)} --json`;
+    // gitOnlySuffix (' --source git[ --session-off]') carries the consent decision to the remote
+    // engine — appended to a custom `entry.command` too (it's a wrap command by contract, and the
+    // stored choice must govern every path).
+    const remoteCmd = (entry.command || `wrap-it-up wrap --cwd ${shq(entry.path)} --json`) + (gitOnlySuffix || '');
     const args = ['-o', 'BatchMode=yes', entry.host, '--', remoteCmd];
     // Test hook: a .js WRAPITUP_SSH_BIN (the fake ssh in remote-smoke) runs under node with the
     // SAME argv a real ssh would get, so the whole path is verifiable headlessly. The extra env
@@ -923,7 +947,11 @@ async function doWrapPress() {
 async function doWrapInner() {
   const t = wrapTarget();
   if (t && t.kind === 'remote') {
-    const res = await runRemoteWrap(t.entry);
+    // The stored consent governs remote wraps too — the evidence being on another machine doesn't
+    // change whose session it is or who consented. `--source git` is honored by every shipped remote
+    // engine; `--session-off` (the header line) is new and harmlessly ignored by older ones.
+    const consent = await resolveSessionConsent();
+    const res = await runRemoteWrap(t.entry, consent === true ? '' : consent === false ? ' --source git --session-off' : ' --source git');
     if (res && res.ok) writeCfg({ reentryConsumed: false });   // a fresh wrap re-arms "Where was I?"
     return res;
   }
@@ -937,11 +965,11 @@ async function doWrapInner() {
   // Source = the user's menu pick (default 'auto' = newest across Claude Code + Kiro). Pinning
   // Claude Code / Kiro avoids 'auto' grabbing the wrong session when two agents share a folder.
   let source = readCfg().wrapSource || 'auto';
-  if (!hasConsent()) {
-    if (await askConsent()) writeCfg({ sessionConsent: true });
-    else source = 'git';
-  }
-  const res = await runEngine('wrap', folder, source);
+  let extraArgs;
+  const consent = await resolveSessionConsent();
+  if (consent === false) { source = 'git'; extraArgs = ['--session-off']; } // persisted → header line
+  else if (consent === 'once') source = 'git';                              // this time only — no mark, asks again
+  const res = await runEngine('wrap', folder, source, extraArgs);
   if (res && res.ok) writeCfg({ reentryConsumed: false });   // a fresh wrap re-arms "Where was I?"
   return res;
 }

@@ -34,13 +34,18 @@ if (mode === "garbage") {
 if (mode === "hang") {
   setInterval(() => {}, 1000); // stay alive until the widget's timeout kills us
 } else {
-  // ok: the remote command must be the engine wrap with the entry's (quoted) path and --json.
-  if (!/^wrap-it-up wrap --cwd '.+' --json$/.test(remoteCmd)) {
+  // ok: the remote command must be the engine wrap with the entry's (quoted) path and --json,
+  // optionally carrying the widget's consent decision (' --source git[ --session-off]') — which
+  // gets forwarded to the real engine so the smoke proves consent crosses the wire.
+  if (!/^wrap-it-up wrap --cwd '.+' --json( --source git( --session-off)?)?$/.test(remoteCmd)) {
     process.stderr.write("fake-ssh: unexpected remote command: " + remoteCmd + "\n");
     process.exit(64);
   }
+  const extra = [];
+  if (remoteCmd.includes(" --source git")) extra.push("--source", "git");
+  if (remoteCmd.includes(" --session-off")) extra.push("--session-off");
   const engine = path.join(__dirname, "..", "..", "out", "cli.js");
-  const r = spawnSync(process.execPath, [engine, "wrap", "--cwd", process.env.FAKE_SSH_FIXTURE, "--json"], {
+  const r = spawnSync(process.execPath, [engine, "wrap", "--cwd", process.env.FAKE_SSH_FIXTURE, "--json", ...extra], {
     encoding: "utf8",
     env: { ...process.env, WRAPITUP_NO_LLM: "1" },
     timeout: 60000,

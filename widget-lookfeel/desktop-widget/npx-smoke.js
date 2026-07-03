@@ -70,7 +70,7 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
   // 6) menu builds headlessly (+ carries the auto-wrap checkbox for the seeded local project)
   { const { out } = await run(installedBin, ["--smoke=menudump"], 60000); const j = lastJson(out);
     ck("launcher: menu builds (items present)", !!(j && j.ok && j.check === "menudump" && Array.isArray(j.items) && j.items.length > 3), JSON.stringify({ n: j && j.items && j.items.length }));
-    const aw = j && Array.isArray(j.items) ? j.items.find((i) => /^Auto-wrap this project/.test(String(i.label || ""))) : null;
+    const aw = j && Array.isArray(j.items) ? j.items.find((i) => /^Auto-wrap on session end/.test(String(i.label || ""))) : null;
     ck("menu: auto-wrap checkbox present + unchecked on a fresh project", !!(aw && aw.type === "checkbox" && aw.checked === false), JSON.stringify({ aw })); }
 
   // 6b) the checkbox's real path (dialog skipped; the smoke is the consent): widget → engine

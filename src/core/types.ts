@@ -86,6 +86,10 @@ export interface SessionContext {
   // Writing-mode doc-structure scan (core/scanDocs.ts). Present only when mode === "writing";
   // its presence makes buildLocalWrap produce prose-grounded fields. Coding path leaves it unset.
   docStructure?: DocStructure;
+  // The user's PERSISTED "always git only" choice (`wrap --session-off`, set by the widget's
+  // remembered decline / "Read AI session" toggle). Render shows an honest header line so a
+  // quieter note reads as a chosen posture, not a broken capture. Absent ⇒ today's exact behavior.
+  sessionReadingOff?: boolean;
   span: { start: number; end: number };
 }
 

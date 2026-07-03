@@ -221,9 +221,9 @@
     // No project chosen → the single primary button becomes "Choose folder" and opens the picker.
     function setNoFolder(on){
       root.classList.toggle('no-folder', on);
-      saveB.title = on ? 'Choose a working folder' : 'Wrap it up';
-      saveB.setAttribute('aria-label', on ? 'Choose a working folder' : 'Wrap it up');
-      saveLabel.innerHTML = on ? 'Choose<br>folder' : saveLabelHTML;
+      saveB.title = on ? 'Choose the project to wrap' : 'Wrap it up';
+      saveB.setAttribute('aria-label', on ? 'Choose the project to wrap' : 'Wrap it up');
+      saveLabel.innerHTML = on ? 'Choose<br>project' : saveLabelHTML;
     }
 
     saveB.addEventListener('click', (e)=>{

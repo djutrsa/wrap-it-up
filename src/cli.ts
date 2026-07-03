@@ -5,11 +5,13 @@
 // Local-first (the wrap is written before any network call); AI enrichment runs
 // ONLY if ANTHROPIC_API_KEY is set, and a failure keeps the local wrap.
 //
-//   node out/cli.js wrap   --cwd <folder> [--source auto|claude-code|kiro|git]
+//   node out/cli.js wrap   --cwd <folder> [--source auto|claude-code|kiro|git] [--session-off]
 //        -> writes a wrap; prints {ok,file,title,status,nextMove,source}
 //        default source is auto: probes every adapter (Claude Code, Kiro) and reads
 //        the most-recent session transcript for REAL status; auto-falls-back to
 //        git-only when no session is found. Name one to force a single source.
+//        --session-off = the user's persisted "always git only" choice: forces git-only
+//        AND stamps the note with a visible "session reading off" header line.
 //   node out/cli.js resume --cwd <folder> [--prev <wrapId>]
 //        -> prints the latest wrap {ok,file,wrapId,title,nextMove,nextPrompt,prev}
 //        --prev surfaces the PRIOR wrap's one-liner for the Clock-2 retrospective.
@@ -19,7 +21,9 @@
 //   node out/cli.js show   --cwd <folder> [--json]
 //        -> prints the latest wrap's markdown (the human face of the headless path)
 //   node out/cli.js hook session-end|session-start      (Claude Code hook payload on stdin)
-//        -> session-end wraps quietly; session-start prints the bounded re-entry hand-off
+//        -> session-end wraps quietly; session-start emits hook JSON — the bounded re-entry
+//        hand-off as additionalContext (for the agent) + a one-line systemMessage cue (for the
+//        human; rule: every user-impacting action gives off a visible cue)
 //   node out/cli.js hooks install|uninstall [--agent claude|kiro] [--yes]
 //        -> consented, idempotent install of the zero-click loop (see src/hooks.ts)
 //   node out/cli.js enrich-pending <wrap.md>            (internal — spawned detached by hooks)
@@ -374,10 +378,12 @@ function readFolderMode(folder: string): string {
 // and buried a real wrap written 2 seconds earlier. Explicit wraps still write the honest empty
 // note (the user clicked; silence would read as a failed click). All default off — behavior for
 // existing callers is byte-identical.
+// `opts.sessionOff` marks a wrap that is git-only by the user's PERSISTED choice (not a fallback):
+// the note gets a visible "session reading off" header line via ctx.sessionReadingOff.
 async function doWrap(
   folder: string,
   source: string,
-  opts?: { transcript?: { src: SessionSource; file: string }; skipEnrich?: boolean; skipIfEmpty?: boolean }
+  opts?: { transcript?: { src: SessionSource; file: string }; skipEnrich?: boolean; skipIfEmpty?: boolean; sessionOff?: boolean }
 ): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string; warning?: string } | null> {
   let ctx: SessionContext | null = null;
   let usedSource = "git";
@@ -391,12 +397,13 @@ async function doWrap(
       // on-disk format may have changed — say so honestly instead of shipping a silently
       // chat-blind wrap that looks session-sourced.
       if (transcriptParsedEmpty(hit.file, ctx.events, ctx.conversation || [])) {
-        warning = `the ${hit.src.name} transcript parsed to zero events/turns — its format may have changed; this wrap is grounded in git evidence only`;
+        warning = `couldn't read anything from the ${hit.src.name} session file — its format may have changed; this note is grounded in git evidence only`;
         process.stderr.write(`[wrap] warning: ${warning}\n`);
       }
     }
   }
   if (!ctx) ctx = buildCtx(folder); // git-only fallback (no session found)
+  if (opts && opts.sessionOff) ctx.sessionReadingOff = true; // persisted git-only → honest header line
 
   if (opts && opts.skipIfEmpty) {
     // A conversation only counts if the assistant ever replied: a lone queued user prompt (e.g.
@@ -585,12 +592,13 @@ async function doEnrichPending(wrapFile: string): Promise<void> {
 // the newest wrap — and wrap it right here, before the hand-off injection (which then picks the
 // fresh note up by itself). Consent class: the session-boundary `hooks install` opt-in the user
 // already gave (invariant #1) — a boundary trigger, never idle detection, no new dialog.
-async function maybePosthumousWrap(folder: string, payload: any): Promise<void> {
+// Returns whether a wrap was actually recovered, so the caller's visible cue can say so.
+async function maybePosthumousWrap(folder: string, payload: any): Promise<boolean> {
   // The current session's transcript_path is the exclusion key — without it, a naive "newest
   // transcript newer than newest wrap" would posthumous-wrap the brand-new session itself on
   // every startup. A hook payload without it (older Claude Code) gets no detection at all: fail safe.
   const current = payload && typeof payload.transcript_path === "string" ? payload.transcript_path : "";
-  if (!current) return;
+  if (!current) return false;
   const same = (a: string, b: string): boolean => {
     const ra = path.resolve(a), rb = path.resolve(b);
     return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
@@ -607,14 +615,14 @@ async function maybePosthumousWrap(folder: string, payload: any): Promise<void> 
   const kiroHit = resolveSource(folder, "kiro");
   if (kiroHit && !same(kiroHit.file, current)) candidates.push({ ...kiroHit, mtime: mtimeOf(kiroHit.file) });
   const best = candidates.sort((a, b) => b.mtime - a.mtime)[0];
-  if (!best) return;
+  if (!best) return false;
 
   // A clean shutdown writes the SessionEnd wrap AFTER the transcript's last line, so normally
   // wrapTime > transcript mtime and this stays quiet; the margin absorbs clock skew. The wrap this
   // path writes is itself newer than the dead transcript, so a second startup finds nothing —
   // idempotent by construction. No wrap at all + a non-current transcript ⇒ also recover it.
   const wrapFile = latestWrap(folder);
-  if (best.mtime <= (wrapFile ? wrapTimeMs(wrapFile) : -Infinity) + 2000) return;
+  if (best.mtime <= (wrapFile ? wrapTimeMs(wrapFile) : -Infinity) + 2000) return false;
 
   // Wrap the dead session's EXPLICIT transcript (re-resolving would find the current one), local
   // only: enrichment is skipped so session start stays snappy (this injection blocks startup) —
@@ -623,6 +631,7 @@ async function maybePosthumousWrap(folder: string, payload: any): Promise<void> 
   // note over a real one — the existing hand-off stands and the notice below stays honest.
   const r = await doWrap(folder, best.src.name, { transcript: { src: best.src, file: best.file }, skipEnrich: true, skipIfEmpty: true });
   if (r) process.stderr.write(`[wrap-it-up] the previous ${best.src.name} session ended without a wrap — recovered it\n`);
+  return !!r;
 }
 
 // The bounded re-entry hand-off: what a new agent session gets injected at start (Claude Code
@@ -651,11 +660,30 @@ function buildReentryInjection(folder: string): string | null {
   // capture it is — say so, and point at the full note, which a detached enricher may be
   // polishing right now (session-start spawns one for a pending latest note before this runs).
   if (/^enrichment: pending$/m.test(md)) {
-    lines.push("Note: AI enrichment hasn't finished for this note — the summary above is the local capture only. A background retry may polish the full note within a few minutes; re-read it if this hand-off looks thin.");
+    lines.push("Note: the AI polish hasn't finished — this summary is the local capture. If it looks thin, re-read the note in a few minutes.");
   }
   lines.push(`Full note: ${path.relative(folder, file) || file}`);
   const out = lines.join("\n");
   return out.length > INJECT_CEILING ? out.slice(0, INJECT_CEILING) : out;
+}
+
+// The one-line VISIBLE cue that rides next to the invisible injection (hook JSON `systemMessage`
+// — the only channel Claude Code shows the user; plain stdout goes to the agent's context only).
+// Rule: every user-impacting action gives off a cue — a hand-off load, a recovered unwrapped
+// session, a note still being polished. Reads the same latest note as the injection so the two
+// can never disagree.
+function buildReentryCue(folder: string, recovered: boolean): string | null {
+  const file = latestWrap(folder);
+  if (!file) return null;
+  let md = "";
+  try { md = fs.readFileSync(file, "utf8"); } catch { return null; }
+  const title = (grab(md, /^#\s+(.+)/m) || "your last session").slice(0, 80);
+  const status = grab(md, /^status: (.+)$/m) || "Unknown";
+  const parts: string[] = [];
+  if (recovered) parts.push("the last session closed without a wrap — recovered it");
+  parts.push(`hand-off loaded — ${title} (${status})`);
+  if (/^enrichment: pending$/m.test(md)) parts.push("AI polish still finishing — re-ask in a minute for the full note");
+  return `Wrap It Up: ${parts.join("; ")}. Ask "where was I?" to resume.`;
 }
 
 // A wrap file looked up by its id (the ISO-timestamp basename). Used to fetch the PRIOR wrap's
@@ -837,8 +865,9 @@ async function doHooks(folder: string, args: string[]): Promise<void> {
   say("");
   say(JSON.stringify(wrapItUpHookConfig(), null, 2));
   say("");
-  say(`SessionEnd        → \`${SESSION_END_CMD}\`   (writes a wrap when a session ends — nothing else)`);
-  say(`SessionStart      → \`${SESSION_START_CMD}\` (prints your latest hand-off into the new session)`);
+  say(`SessionEnd        → \`${SESSION_END_CMD}\`   (saves a wrap when a session ends — local note first, then the usual AI polish in the background)`);
+  say(`SessionStart      → \`${SESSION_START_CMD}\` (loads your latest hand-off into the new session — recovering a wrap first if the last session was killed without one)`);
+  say("The hook command is test-fired before anything is written — if it can't run, nothing is.");
   if (!(await gate("Write these hooks?"))) return say("cancelled — nothing written.");
   // Armed net: prove the exact command we are about to install actually fires (shell → node →
   // this CLI) BEFORE writing it, and REFUSE if it doesn't. A user who consents and then trusts
@@ -874,7 +903,11 @@ async function main(): Promise<void> {
   if (cmd === "wrap") {
     const si = args.indexOf("--source");
     const source = si >= 0 && args[si + 1] ? args[si + 1] : "auto";
-    const res = await doWrap(folder, source);
+    // --session-off: the user's PERSISTED "always git only" choice (widget toggle). Forces git-only
+    // no matter what --source says, and stamps the note with an honest "session reading off" header
+    // line. Distinct from a plain `--source git` (a this-time decline — no header line).
+    const sessionOff = args.includes("--session-off");
+    const res = await doWrap(folder, sessionOff ? "git" : source, sessionOff ? { sessionOff: true } : undefined);
     if (!res) return; // unreachable (explicit wraps never pass skipIfEmpty) — but never crash on it
     const { file, wrap, usedSource, model, warning } = res;
     if (args.includes("--quiet")) return; // hook mode: the note on disk is the whole output
@@ -943,8 +976,9 @@ async function main(): Promise<void> {
       // First, recover a session that died unwrapped (the X-close gap) — same exit-0-no-matter-
       // what posture as session-end: a recovery that fails must never disturb the session it
       // rides on, and the previous hand-off below still stands.
+      let recovered = false;
       try {
-        await maybePosthumousWrap(hookCwd, payload);
+        recovered = await maybePosthumousWrap(hookCwd, payload);
       } catch (e: any) {
         process.stderr.write("[wrap-it-up] posthumous wrap failed: " + String(e?.message || e) + "\n");
       }
@@ -956,11 +990,21 @@ async function main(): Promise<void> {
         const lw = latestWrap(hookCwd);
         if (lw && wrapIsPending(lw)) spawnDetachedEnrich(lw);
       } catch { /* the hand-off below still stands */ }
-      // stdout is injected into the new session's context — bounded by buildReentryInjection.
-      // A posthumous wrap above is now the latest note, so the injection carries it by itself.
+      // stdout is hook JSON, parsed by Claude Code: `additionalContext` is injected into the new
+      // session's context (bounded by buildReentryInjection) and `systemMessage` is the visible
+      // cue — the injection alone is silent, and a loop the user can't see is a loop they can't
+      // trust. A posthumous wrap above is now the latest note, so both carry it by themselves.
       let inj: string | null = null;
       try { inj = buildReentryInjection(hookCwd); } catch { inj = null; }
-      if (inj) process.stdout.write(inj + "\n");
+      if (inj) {
+        const out: { systemMessage?: string; hookSpecificOutput: object } = {
+          hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: inj },
+        };
+        let cue: string | null = null;
+        try { cue = buildReentryCue(hookCwd, recovered); } catch { cue = null; }
+        if (cue) out.systemMessage = cue;
+        process.stdout.write(JSON.stringify(out) + "\n");
+      }
       return;
     }
     process.stderr.write("usage: cli.js hook session-end|session-start\n");
