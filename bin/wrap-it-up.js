@@ -116,7 +116,7 @@ function resolveElectron() {
   try { return req(); } catch { /* not there yet — install below */ }
 
   const pin = electronPin();
-  console.error(`Wrap It Up: first run — downloading the widget's Electron runtime (~150MB, one time; cached in ${runtime}).`);
+  console.error(`Wrap It Up: first run — downloading the widget's Electron runtime (~150MB download, ~300MB on disk once unpacked; one time, cached in ${runtime}).`);
   console.error("Don't want the download? Ctrl-C — `npx wrap-it-up wrap` writes your note with no download.");
   fs.mkdirSync(runtime, { recursive: true });
   // npm is a .cmd shim on Windows → run through a shell; single command string avoids DEP0190.

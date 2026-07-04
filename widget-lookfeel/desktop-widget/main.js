@@ -180,6 +180,28 @@ function runSmoke(mode) {
       .catch((e) => { smokeLog({ ok: false, check: 'remotewrap', err: String((e && e.message) || e) }); quitApp(); });
     return;
   }
+  if (mode === 'cardstack') {
+    // Regression probe for the orphaned-card race (2026-07-03, caught in the Mac validation):
+    // an old card's async 'closed' event nulled the CURRENT card's reference, leaving zombie
+    // cards that swallowed votes while claiming "feedback logged". Repro the race headlessly:
+    // open → close → immediately reopen (the old window's 'closed' lands AFTER the new card
+    // exists), then assert exactly ONE card window survives and the live reference tracks it.
+    const probe = () => setTimeout(() => {
+      openCard({ nextMove: 'probe A' }, { folder: process.cwd(), wrapId: 'a', eventId: 'a', pressTs: '' });
+      setTimeout(() => {
+        closeCard();
+        openCard({ nextMove: 'probe B' }, { folder: process.cwd(), wrapId: 'b', eventId: 'b', pressTs: '' });
+        setTimeout(() => {
+          const cards = BrowserWindow.getAllWindows().filter((w) => w !== win);
+          const refAlive = !!card && !card.isDestroyed();
+          smokeLog({ ok: cards.length === 1 && refAlive, check: 'cardstack', cardWindows: cards.length, refAlive });
+          quitApp();
+        }, 800);
+      }, 600);
+    }, 250);
+    if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
+    return;
+  }
   if (mode === 'failrender') {
     // Headless check of the wrap receipt's failure face: inject a failing wrap-result and read the
     // renderer's state back — ✗ shown (.fail), walk-away dot armed (.fail-dot), reason on the tooltip.
@@ -1008,7 +1030,12 @@ ipcMain.on('resume', async () => {
 
 // ---- the feedback card window + its IPC ----
 function closeCard() {
-  if (card) { try { card.close(); } catch { /* ignore */ } card = null; }
+  // destroy(), not close(): close() is the polite, cancellable teardown — and a superseded card
+  // must be GONE before its replacement exists. 2026-07-03 (Mac validation): an orphaned card sat
+  // pixel-perfectly under the new one, swallowed a rating while its renderer claimed "feedback
+  // logged", and could never be dismissed. destroy() is unconditional; the instance-scoped
+  // 'closed' handler in openCard does the reference cleanup.
+  if (card) { const w = card; card = null; try { w.destroy(); } catch { /* already gone */ } }
 }
 
 // Write exactly one Clock-1 feedback row for this card (guarded so resolve + backstop can't double-write).
@@ -1075,7 +1102,10 @@ function openCard(payload, ctx) {
     webPreferences: { nodeIntegration: true, contextIsolation: false },
   });
   card.setAlwaysOnTop(true, 'screen-saver');
-  card.on('closed', () => { card = null; });
+  // Scoped to THIS window: an OLD card's late-firing 'closed' event must never null the reference
+  // to a NEWER card — that orphan race is how the zombie-card bug ate a vote (2026-07-03).
+  const thisCard = card;
+  thisCard.on('closed', () => { if (card === thisCard) card = null; });
   card.webContents.on('did-finish-load', () => {
     if (card) { card.webContents.send('card-data', payload); card.webContents.send('set-theme', readCfg().colorTheme || 'honey'); card.showInactive(); } // show WITHOUT activating
   });

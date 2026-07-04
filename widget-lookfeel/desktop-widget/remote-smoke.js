@@ -123,7 +123,15 @@ function collect(child, ms) { return new Promise((res) => { let out = "", err = 
     const vals = ["honey", "purple", "space-blue"].map((t) => dc[t]);
     ck("failrender: dot color is theme-relative (3 distinct opaque values)", vals.every((v) => v && !/rgba?\(0, 0, 0, 0\)/.test(v)) && new Set(vals).size === 3, JSON.stringify({ dotColors: dc })); }
 
-  // 9) consent governs the WIRE: with the persisted "Always git only" choice, the remote command
+  // 9) the zombie-card race stays dead: open → close → immediately reopen must leave exactly ONE
+  //    live card window with the main-process reference still tracking it (the 2026-07-03 orphan
+  //    race let an old card's late 'closed' event null the new card's reference — votes got
+  //    swallowed while the renderer claimed "feedback logged").
+  { const { out } = await collect(spawn(electron, [MAIN, "--smoke=cardstack", "--user-data-dir=" + UD], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env } }), 60000);
+    const j = lastJson(out);
+    ck("cardstack: one live card + reference tracks it after rapid close/reopen", !!(j && j.ok && j.cardWindows === 1 && j.refAlive), JSON.stringify({ j })); }
+
+  // 10) consent governs the WIRE: with the persisted "Always git only" choice, the remote command
   //    carries --source git --session-off (fake-ssh validates + forwards it), the wrap comes back
   //    git-sourced, and the fetched note says so in its HEADER — the ssh path can no longer bypass
   //    the stored answer.
