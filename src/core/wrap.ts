@@ -226,7 +226,10 @@ function makeSummary(ctx: SessionContext, d: Derived, top: string[]): string {
   if (d.recoveredRuns.length) parts.push(`Fixed ${d.recoveredRuns.length} previously-failing command(s).`);
   if (d.debuggedActive) parts.push(`A debug session ran.`);
   if (d.deadEnds.length) parts.push(`${d.deadEnds.length} dead-end file(s).`);
-  parts.push(`(Recorder wrap — editor events only; it did not read your AI chat.)`);
+  // The no-chat hedge belongs ONLY on wraps that truly didn't read the session (same test as the
+  // footer). A chat-aware summary claiming blindness is itself the confident wrong claim we forbid —
+  // and this line rides the hand-off banner and the enrichment input, so the lie would spread.
+  if (!(ctx.conversation && ctx.conversation.length)) parts.push(`(Recorder wrap — editor events only; it did not read your AI chat.)`);
   return parts.join(" ");
 }
 

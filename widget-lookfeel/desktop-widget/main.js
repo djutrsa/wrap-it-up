@@ -1,7 +1,11 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, dialog, shell, clipboard, Menu, Tray, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, powerMonitor, screen, dialog, shell, clipboard, Menu, Tray, nativeImage, safeStorage } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+
+// The looprec launch-asset recorder renders at 3x so captured frames stay crisp through GIF
+// scaling; a device-scale switch only takes effect before app ready, hence here, not in runSmoke.
+if (process.argv.some((a) => a.startsWith('--smoke=looprec') || a.startsWith('--smoke=polishwatch'))) app.commandLine.appendSwitch('force-device-scale-factor', '3');
 
 // Pin the app identity BEFORE the single-instance lock or any getPath('userData') read, so every
 // launch method — installed app, `npm start`, and `npx wrap-it-up` — shares ONE userData dir + lock.
@@ -89,7 +93,13 @@ function createWindow() {
     // installed/login launch hits this until a folder is picked; the terminal (npx --project) seeds one.
     // A remote entry counts by its LOCAL note namespace (that's where its wraps land).
     if (!t) win.webContents.send('hydrate', { noFolder: true, theme: readCfg().colorTheme || 'honey' });
-    else if (hasExistingWrap(t.dir) && !readCfg().reentryConsumed) win.webContents.send('hydrate', { hasSave: true, theme: readCfg().colorTheme || 'honey' });
+    else {
+      // polishing must hydrate even when the re-entry was consumed (wrap → resume → quit →
+      // relaunch mid-polish), so the send condition is hasSave OR polishing, not hasSave alone.
+      const polishing = resumePolishState();
+      const hasSave = hasExistingWrap(t.dir) && !readCfg().reentryConsumed;
+      if (hasSave || polishing) win.webContents.send('hydrate', { hasSave, polishing, theme: readCfg().colorTheme || 'honey' });
+    }
     win.webContents.send('set-theme', readCfg().colorTheme || 'honey');
   });
 
@@ -202,6 +212,156 @@ function runSmoke(mode) {
     if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
     return;
   }
+  if (mode === 'cardshot') {
+    // Launch-asset renderer: drive the REAL card.html through openCard with authored payloads and
+    // capture a PNG per shot — "screenshot card.html itself, not a mockup" (roadmap 07-03), headless.
+    // Spec via --shots=<json path>: { shots: [{ out, theme, expanded, payload: { nextMove, copied } }] }.
+    (async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      let spec;
+      try {
+        const arg = process.argv.find((x) => x.startsWith('--shots='));
+        spec = JSON.parse(fs.readFileSync(arg.slice('--shots='.length), 'utf8'));
+      } catch (e) { smokeLog({ ok: false, check: 'cardshot', err: 'unreadable --shots spec: ' + String((e && e.message) || e) }); quitApp(); return; }
+      const done = [];
+      let err = null;
+      try {
+        for (const shot of spec.shots || []) {
+          openCard(shot.payload || {}, { folder: process.cwd(), wrapId: 'cardshot', eventId: 'cardshot', pressTs: '' });
+          const c = card;
+          // Registered AFTER openCard's own once-handler, so by the time this fires card-data is sent.
+          await new Promise((res) => c.webContents.once('did-finish-load', res));
+          if (shot.theme) c.webContents.send('set-theme', shot.theme);
+          await wait(150);                                  // let the renderer apply card-data before poking the DOM
+          // Force the toggle visible before clicking: the renderer only adds .show after an rAF clamp
+          // measurement, and losing that race left an expanded card with no "show less" link.
+          if (shot.expanded) await c.webContents.executeJavaScript("(function(){const m=document.getElementById('more');m.classList.add('show');m.click();})()");
+          await wait(500);                                  // card-size → placeCard bottom-anchored growth settles
+          const img = await c.webContents.capturePage();
+          fs.writeFileSync(shot.out, img.toPNG());
+          done.push({ out: shot.out, ...img.getSize() });
+          closeCard();
+          await wait(150);
+        }
+      } catch (e) { err = String((e && e.message) || e); }
+      smokeLog({ ok: !err && done.length === (spec.shots || []).length, check: 'cardshot', shots: done, err: err || undefined });
+      quitApp();
+    })();
+    return;
+  }
+  if (mode === 'looprec') {
+    // Launch-asset GIF recorder (roadmap 07-04 call ①): drive the REAL widget through the loop —
+    // wrap press → saving sweep → ✓ → "Where was I?" slides in → press → Copied! → the re-entry
+    // card — writing PNG frames to --frames=<dir> (w-*.png widget scene, c-*.png card scene) for
+    // ffmpeg to assemble. Staged, not faked: engine results are injected on the real IPC contract
+    // (no project is wrapped), but every animating pixel is the shipped widget/card code path.
+    // The cursor dot is presentation only.
+    (async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const arg = process.argv.find((x) => x.startsWith('--frames='));
+      const dir = arg ? path.resolve(arg.slice('--frames='.length)) : null;
+      if (!dir) { smokeLog({ ok: false, check: 'looprec', err: 'missing --frames=<dir>' }); quitApp(); return; }
+      fs.mkdirSync(dir, { recursive: true });
+      // Stage the engine half: answer the same IPC the buttons fire, on realistic timings, with
+      // the authored Stripe scenario (launch-shots wrap A) — the renderer runs its shipped states.
+      ipcMain.removeAllListeners('wrap');
+      ipcMain.removeAllListeners('resume');
+      const NEXT_MOVE = 'The integration test is failing at webhook signature verification — express.json() likely consumes the raw body before constructEvent runs. Add a raw-body capture scoped to the /webhooks route, then re-run npm run test:integration. Unit tests (12/12) already pass.';
+      ipcMain.on('wrap', async () => { await wait(1700); win.webContents.send('wrap-result', { ok: true }); });
+      ipcMain.on('resume', async () => {
+        await wait(900);
+        openCard({ nextMove: NEXT_MOVE, copied: true }, { folder: process.cwd(), wrapId: 'looprec', eventId: 'looprec', pressTs: '' });
+        win.webContents.send('resume-result', { ok: true, copied: true });
+      });
+      let n = 0, pfx = 'w', grabbing = false, target = () => win;
+      const grab = setInterval(async () => {
+        if (grabbing) return; grabbing = true;
+        try {
+          const t = target();
+          if (t && !t.isDestroyed()) { const img = await t.webContents.capturePage(); fs.writeFileSync(path.join(dir, `${pfx}-${String(++n).padStart(4, '0')}.png`), img.toPNG()); }
+        } catch { /* keep rolling — a missed frame beats a dead recording */ }
+        grabbing = false;
+      }, 50);   // 20fps: at 12fps the 1-2 frame press dip read as a stutter-double-click, not one press
+      const js = (s) => win.webContents.executeJavaScript(s);
+      try {
+        await new Promise((res) => { if (win.webContents.isLoading()) win.webContents.once('did-finish-load', res); else res(); });
+        win.webContents.send('hydrate', { noFolder: false, theme: 'honey' });
+        await js(`(function(){document.documentElement.style.background='#efe9de';
+          const c=document.createElement('div');c.id='__cur';c.style.cssText='position:fixed;z-index:99999;width:22px;height:22px;border-radius:50%;background:rgba(61,53,39,.85);border:2.5px solid rgba(255,255,255,.95);box-shadow:0 1px 6px rgba(0,0,0,.35);pointer-events:none;left:-40px;top:64%;transition:left .9s cubic-bezier(.25,.6,.3,1),top .9s cubic-bezier(.25,.6,.3,1),transform .15s ease';
+          document.body.appendChild(c);
+          window.__curTo=(id)=>{const r=document.getElementById(id).getBoundingClientRect();const k=document.getElementById('__cur');k.style.left=(r.left+r.width/2-11)+'px';k.style.top=(r.top+r.height/2-11)+'px';};
+          window.__press=(id)=>{const k=document.getElementById('__cur');k.style.transform='scale(.6)';setTimeout(()=>{k.style.transform='scale(1)';},260);document.getElementById(id).dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));};})()`);   // one deep ~500ms dip: reads as a single deliberate press on camera
+        await wait(800);                            // scene 1: the pill at rest
+        await js(`__curTo('saveBtn')`);
+        await wait(1000);                           // cursor eases onto "Wrap it up"
+        await js(`__press('saveBtn')`);             // real handler → saving sweep → staged ok
+        await wait(1700 + 480 + 1500);              // sweep → ✓ pop → WHERE WAS I? slides in, hold
+        await js(`__curTo('loadBtn')`);
+        await wait(900);
+        await js(`__press('loadBtn')`);             // real handler → loading pulse → staged Copied!
+        await wait(900 + 1500);                     // "Copied!" holds — the prompt is on the clipboard
+        // Scene cut: the re-entry card (opened by the staged resume) carries the payoff.
+        const c = card;
+        if (c && !c.isDestroyed()) {
+          try { await c.webContents.executeJavaScript(`document.documentElement.style.background='#efe9de'`); } catch { /* transparent is survivable */ }
+          pfx = 'c'; n = 0; target = () => c;
+          await wait(2800);
+        }
+        clearInterval(grab);
+        smokeLog({ ok: n > 20 && pfx === 'c', check: 'looprec', cardFrames: n, dir });
+      } catch (e) { clearInterval(grab); smokeLog({ ok: false, check: 'looprec', err: String((e && e.message) || e) }); }
+      quitApp();
+    })();
+    return;
+  }
+  if (mode === 'polishwatch') {
+    // Headless drive of the detached-polish choreography with the REAL renderer + REAL watcher:
+    // inject the wrap-result a --detach wrap produces, assert ✓-pop → ring, then play the detached
+    // child (flip the note's enrichment line on disk) and assert ring → one glow pulse → rest
+    // (--flip=complete) or ring → honest tooltip (--flip=failed). No engine spawn (driver sets
+    // WRAPITUP_NO_LLM=1, which also keeps the hydrate self-heal inert).
+    const FLIP = ((process.argv.find((x) => x.startsWith('--flip=')) || '').slice(7)) || 'complete';
+    const probe = () => setTimeout(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const js = (s) => win.webContents.executeJavaScript(s);
+      try {
+        const TH = ((process.argv.find((x) => x.startsWith('--theme=')) || '').slice(8)) || '';
+        if (TH) await js(`document.getElementById('w').dataset.theme='${TH}'`);   // capture-harness theme override
+        const folder = targetFolder();
+        const file = latestWrapFileOf(folder);
+        if (!file) { smokeLog({ ok: false, check: 'polishwatch', err: 'no seeded pending note' }); quitApp(); return; }
+        win.webContents.send('wrap-result', { ok: true, file, enrichment: 'pending' });
+        startPolishWatch(file, folder);              // exactly what doWrapPress does on that result
+        await wait(1700);                            // ✓ pop clears at 1200ms → ring must be up
+        const ringOn = await js("document.getElementById('w').classList.contains('polishing')");
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^enrichment: pending$/m, 'enrichment: ' + FLIP), 'utf8');
+        // --shots=<dir>: dump frames through the settle so the glow can be judged by EYE, not by
+        // class booleans — the 07-04 lesson: a class can be "on" while its pixels are invisible.
+        const shotsArg = process.argv.find((x) => x.startsWith('--shots='));
+        const shotsDir = shotsArg ? path.resolve(shotsArg.slice(8)) : null;
+        if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
+        let shot = 0;
+        let sawGlow = false, ringOff = false, title = '';
+        const deadline = Date.now() + 15000;         // watcher polls at 2s; .polished lasts ~1.1s — 100ms sampling catches it
+        while (Date.now() < deadline) {
+          const s = await js("(function(){const w=document.getElementById('w');return{p:w.classList.contains('polishing'),g:w.classList.contains('polished'),t:document.getElementById('saveBtn').title};})()");
+          if (shotsDir && (s.p || s.g) && shot < 40) { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(shotsDir, `g-${String(++shot).padStart(3, '0')}.png`), img.toPNG()); } catch { /* keep polling */ } }
+          if (s.g) sawGlow = true;
+          if (!s.p) { ringOff = true; title = s.t; if (FLIP === 'complete' ? sawGlow : /polish didn't finish/.test(s.t)) break; }
+          await wait(shotsDir ? 60 : 100);
+        }
+        // The loop breaks the moment the glow STARTS — burst through its full pulse for the shots.
+        if (shotsDir && FLIP === 'complete') {
+          for (let i = 0; i < 16; i++) { try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(shotsDir, `g-${String(++shot).padStart(3, '0')}.png`), img.toPNG()); } catch { /* best-effort */ } await wait(80); }
+        }
+        const ok = !!ringOn && ringOff && (FLIP === 'complete' ? (sawGlow && !/polish didn't finish/.test(title)) : /polish didn't finish/.test(title));
+        smokeLog({ ok, check: 'polishwatch', flip: FLIP, ringOn, ringOff, sawGlow, title, watcherStopped: !polishWatch });
+      } catch (e) { smokeLog({ ok: false, check: 'polishwatch', err: String((e && e.message) || e) }); }
+      quitApp();
+    }, 250);
+    if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
+    return;
+  }
   if (mode === 'failrender') {
     // Headless check of the wrap receipt's failure face: inject a failing wrap-result and read the
     // renderer's state back — ✗ shown (.fail), walk-away dot armed (.fail-dot), reason on the tooltip.
@@ -214,6 +374,35 @@ function runSmoke(mode) {
           .then((r) => { smokeLog({ ok: true, check: 'failrender', ...r }); quitApp(); })
           .catch((e) => { smokeLog({ ok: false, check: 'failrender', err: String((e && e.message) || e) }); quitApp(); });
       }, 300);
+    }, 250);
+    if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
+    return;
+  }
+  if (mode === 'wakeguard') {
+    // Headless proof of the phantom-press guard (2026-07-04): (1) a keyboard-synthesized click on the
+    // pill (e.detail 0 — what a leaked Enter produces on a focused button) must not even start the
+    // saving sweep; (2) a pointer click arriving inside the post-unlock grace window must come back
+    // as a nonEvent — no engine run, no failure face — and must leave the button unfocused (blur).
+    // Drives the REAL button handler + IPC end to end.
+    const probe = () => setTimeout(() => {
+      armWakeGuard();                                  // exactly what powerMonitor 'unlock-screen'/'resume' do
+      win.webContents.executeJavaScript(`(function(){
+        const ipc = require('electron').ipcRenderer, w = document.getElementById('w'), b = document.getElementById('saveBtn');
+        w.classList.remove('no-folder');               // a pointer click on the onboarding face would open a folder dialog
+        b.focus(); b.click();                          // keyboard-shaped activation: e.detail === 0
+        const kbBlocked = !w.classList.contains('saving');
+        return new Promise((res) => {
+          const to = setTimeout(() => res({ kbBlocked, reply: 'timeout' }), 3000);
+          ipc.once('wrap-result', (_e, r) => { clearTimeout(to); setTimeout(() => res({
+            kbBlocked, reply: r, stillFocused: document.activeElement === b,
+            saving: w.classList.contains('saving'), fail: w.classList.contains('fail') }), 50); });
+          b.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true }));  // pointer-shaped press inside the window
+        });
+      })()`).then((r) => {
+        const ok = !!(r && r.kbBlocked && r.reply && r.reply.nonEvent && !r.saving && !r.fail && !r.stillFocused);
+        smokeLog({ ok, check: 'wakeguard', ...r });
+        quitApp();
+      }).catch((e) => { smokeLog({ ok: false, check: 'wakeguard', err: String((e && e.message) || e) }); quitApp(); });
     }, 250);
     if (win && win.webContents.isLoading()) win.webContents.once('did-finish-load', probe); else probe();
     return;
@@ -263,6 +452,10 @@ app.whenReady().then(() => {
   installCrashRecovery();
   firstRunInit();
   globalShortcut.register('CommandOrControl+Shift+Q', () => quitApp());
+  // Arm the phantom-press grace window (see the guard above ipcMain.on('wrap')): 'unlock-screen' is
+  // the lock-screen return that fired the 07-04 phantom; 'resume' covers a true sleep-wake.
+  powerMonitor.on('unlock-screen', armWakeGuard);
+  powerMonitor.on('resume', armWakeGuard);
   const sm = smokeMode();
   if (sm) runSmoke(sm);
 });
@@ -290,7 +483,7 @@ async function changeFolder() {
   writeCfg({ lastResumedWrapId: null, lastFeedbackEventId: null, reentryConsumed: false });
   closeCard();
   // Light up / grey out "Where was I?" for the new project (hydrate now toggles both ways).
-  if (win) win.webContents.send('hydrate', { hasSave: hasExistingWrap(folder) });
+  if (win) win.webContents.send('hydrate', { hasSave: hasExistingWrap(folder), polishing: resumePolishState() });
 }
 // ---- window lifecycle: HIDE vs QUIT ----
 // The widget is tray-resident: closing it / Esc HIDES it (the app keeps running); only quitApp()
@@ -733,8 +926,8 @@ function wrapTarget() {
 function refreshHydrate() {
   if (!win || win.isDestroyed()) return;
   const t = wrapTarget();
-  if (!t) win.webContents.send('hydrate', { noFolder: true });
-  else win.webContents.send('hydrate', { hasSave: hasExistingWrap(t.dir) && !readCfg().reentryConsumed });
+  if (!t) { stopPolishWatch(); win.webContents.send('hydrate', { noFolder: true }); }
+  else win.webContents.send('hydrate', { hasSave: hasExistingWrap(t.dir) && !readCfg().reentryConsumed, polishing: resumePolishState() });
 }
 
 // Consent before we read the AI session file (read first-party local files the user owns, with
@@ -785,11 +978,21 @@ async function runEngine(cmd, folder, source, extraArgs) {
     const args = [ENGINE, cmd, '--cwd', folder];
     if (source) args.push('--source', source);
     if (extraArgs) args.push(...extraArgs);
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
     const p = spawn(process.execPath, args,
       { cwd: folder, env: spawnEnv() });
-    p.stdout.on('data', (d) => (out += d));
-    p.on('close', () => { try { resolve(JSON.parse(out.trim().split('\n').filter(Boolean).pop())); } catch { resolve({ ok: false }); } });
-    p.on('error', () => resolve({ ok: false, reason: "couldn't start the note engine" }));
+    p.stdout.on('data', (d) => {
+      out += d;
+      // Resolve the INSTANT the engine emits its result JSON — never wait for 'close'. On Windows a
+      // detached enrich grandchild of this long-lived process shares a handle that holds the wrap
+      // child's stdout pipe open for the whole enrichment, so 'close' can lag ~30s and the pill
+      // sweeps that whole time (2026-07-04 widget stall). The JSON line IS the contract; take it.
+      const last = out.trim().split('\n').filter(Boolean).pop();
+      if (last) { try { finish(JSON.parse(last)); } catch { /* JSON not complete yet — keep reading */ } }
+    });
+    p.on('close', () => { try { finish(JSON.parse(out.trim().split('\n').filter(Boolean).pop())); } catch { finish({ ok: false }); } });
+    p.on('error', () => finish({ ok: false, reason: "couldn't start the note engine" }));
   });
 }
 
@@ -959,11 +1162,97 @@ function logWrapLine(t, ts, line) {
   } catch { /* best-effort */ }
 }
 
+// ---- detached-polish watcher: passive observation of the note a --detach wrap left `pending`.
+// It NEVER triggers a wrap or any engine action; the one spawn it owns is the hydrate-time
+// self-heal below (the widget-only mirror of the engine's session-start self-heal), idempotent
+// via the engine's own .enriching lock. Polish failure is memo'd to widget.log ONLY — never
+// lastWrapFail/tray ⚠ (the wrap itself succeeded; the plain local note stands and is honest).
+let polishWatch = null;                             // { file, folder, onTick, cap } — single active watcher
+const POLISH_POLL_MS = 2000;
+const POLISH_CAP_MS = 4 * 60 * 1000;                // enrich chain worst case ≈ 150s; 4min is generous
+const ENRICH_LOCK_TTL_MS = 10 * 60 * 1000;          // mirror of cli.ts — a dead enricher's lock goes stale
+
+function noteEnrichment(file) {                     // 'pending' | 'complete' | 'failed' | null (unreadable)
+  try {
+    const m = fs.readFileSync(file, 'utf8').match(/^enrichment: (pending|complete|failed)$/m);
+    return m ? m[1] : 'complete';                   // no marker = old-format note → treat as settled
+  } catch { return null; }
+}
+function latestWrapFileOf(dir) {
+  try {
+    const d = path.join(dir, '.wrap-it-up', 'wrapups');
+    const f = fs.readdirSync(d).filter((x) => x.endsWith('.md')).sort();
+    return f.length ? path.join(d, f[f.length - 1]) : null;
+  } catch { return null; }
+}
+function stopPolishWatch() {
+  if (!polishWatch) return;
+  try { fs.unwatchFile(polishWatch.file, polishWatch.onTick); } catch { /* ignore */ }
+  clearTimeout(polishWatch.cap);
+  polishWatch = null;
+}
+function startPolishWatch(file, folder) {
+  stopPolishWatch();
+  const w = { file, folder };
+  const settle = (state, why) => {
+    if (polishWatch !== w) return;                  // superseded by a newer wrap / project switch
+    stopPolishWatch();
+    if (state !== 'polished') logWrapLine({ dir: folder }, new Date(), "polish didn't finish (" + why + ") — plain capture stands");
+    let model = null;
+    try { model = (fs.readFileSync(file, 'utf8').match(/<!-- wiu-model: (.+?) -->/) || [])[1] || null; } catch { /* ignore */ }
+    try { if (win && !win.isDestroyed()) win.webContents.send('polish-status', { state, file, model }); } catch { /* ignore */ }
+  };
+  w.onTick = () => {
+    const e = noteEnrichment(file);
+    if (e === 'complete') settle('polished');
+    else if (e === 'failed') settle('unpolished', 'enrichment failed');
+    // 'pending' / transiently unreadable → keep watching; the cap bounds it
+  };
+  w.cap = setTimeout(() => settle('unpolished', 'timed out'), POLISH_CAP_MS);
+  fs.watchFile(file, { interval: POLISH_POLL_MS }, w.onTick);
+  polishWatch = w;
+  w.onTick();                                       // classify NOW — a child that already finished fires no stat event
+}
+// Widget-only self-heal: a direct detached spawn, because runEngine can't carry enrich-pending's
+// POSITIONAL <wrapFile> (the engine reads it as args[1]; runEngine puts --cwd there). The child
+// re-checks pending + the lock, so firing this on a note someone else is polishing is a no-op.
+function spawnDetachedPolish(file) {
+  if (process.env.WRAPITUP_NO_LLM === '1') return;  // hermetic runs stay spawn-free (engine parity)
+  if (aiStatus() === 'off') return;                 // nothing to heal with
+  try {
+    spawn(process.execPath, [ENGINE, 'enrich-pending', file], { detached: true, stdio: 'ignore', windowsHide: true, env: spawnEnv() }).unref();
+  } catch { /* passive — the plain note stands */ }
+}
+// Hydrate-time resume: ring + watcher if the target's latest note is still pending; heal if orphaned.
+function resumePolishState() {
+  stopPolishWatch();                                // re-key on every hydrate / project switch
+  const t = wrapTarget();
+  if (!t || t.kind !== 'local' || aiStatus() === 'off') return false;   // remote / AI-off: no ring ever
+  const file = latestWrapFileOf(t.dir);
+  if (!file || noteEnrichment(file) !== 'pending') return false;
+  let lockFresh = false;
+  try { lockFresh = Date.now() - fs.statSync(file + '.enriching').mtimeMs < ENRICH_LOCK_TTL_MS; } catch { /* no lock */ }
+  if (!lockFresh) spawnDetachedPolish(file);        // absent or stale lock → nobody is working it
+  startPolishWatch(file, t.dir);
+  return true;
+}
+
 // One wrap press, local or remote — shared by the button IPC and the headless remotewrap smoke.
 async function doWrapPress() {
+  stopPolishWatch();           // a new wrap supersedes any pending polish watch
   const res = await doWrapInner();
   recordWrapOutcome(res);
   refreshTray();               // the ⚠ line appears/clears with the outcome
+  if (res && res.ok && res.enrichment === 'pending' && res.file && aiStatus() !== 'off') {
+    const t = wrapTarget();
+    if (t && t.kind === 'local') {
+      // THIS long-lived process owns the enrich spawn (never awaited → non-blocking), because the
+      // wrap CLI deliberately no longer spawns it: a detached grandchild of the piped wrap child
+      // blocks the parent's close on Windows (2026-07-04). Fire it here, then watch the note flip.
+      spawnDetachedPolish(res.file);
+      startPolishWatch(res.file, t.dir);
+    }
+  }
   return res;
 }
 async function doWrapInner() {
@@ -991,13 +1280,32 @@ async function doWrapInner() {
   const consent = await resolveSessionConsent();
   if (consent === false) { source = 'git'; extraArgs = ['--session-off']; } // persisted → header line
   else if (consent === 'once') source = 'git';                              // this time only — no mark, asks again
+  // With a provider available, detach the polish: the local note returns instantly and the
+  // enrich-pending child upgrades it in place (AI-off wraps stay inline — nothing to wait for).
+  if (aiStatus() !== 'off') extraArgs = [...(extraArgs || []), '--detach'];
   const res = await runEngine('wrap', folder, source, extraArgs);
   if (res && res.ok) writeCfg({ reentryConsumed: false });   // a fresh wrap re-arms "Where was I?"
   return res;
 }
-ipcMain.on('wrap', async () => { win.webContents.send('wrap-result', await doWrapPress()); });
+// Phantom-press guard (2026-07-04 incident): after a screen unlock/wake, Windows can hand this
+// always-on-top window the FIRST input — an Enter leaked past the lock screen landing on the
+// still-focused pill, or a click where the cursor was parked — and a wrap fired exactly that way
+// with nobody at the button. powerMonitor is SUPPRESSION only, never a trigger: a press inside the
+// grace window is dropped with a widget.log memo; nothing ever fires *because of* a power event.
+const WAKE_GRACE_MS = 2000;
+let lastWakeTs = 0;
+function armWakeGuard() { lastWakeTs = Date.now(); }
+function swallowedWakePress(what) {
+  logWrapLine(wrapTarget(), new Date(), what + ' press ignored — arrived within ' + WAKE_GRACE_MS + 'ms of screen unlock/wake');
+  return { ok: false, nonEvent: true, reason: 'press right after unlock — ignored' };
+}
+ipcMain.on('wrap', async () => {
+  if (Date.now() - lastWakeTs < WAKE_GRACE_MS) return win.webContents.send('wrap-result', swallowedWakePress('wrap'));
+  win.webContents.send('wrap-result', await doWrapPress());
+});
 
 ipcMain.on('resume', async () => {
+  if (Date.now() - lastWakeTs < WAKE_GRACE_MS) return win.webContents.send('resume-result', swallowedWakePress('resume'));
   // Local or remote: `dir` is where this target's notes live on THIS machine (a remote entry's
   // namespace holds the fetched copies), so the local engine serves resume/feedback for both.
   // Remote where-was-I never reopens project files — the note (a local copy) is the surface.
@@ -1015,8 +1323,11 @@ ipcMain.on('resume', async () => {
     // Open the passive feedback card — INDEPENDENT of the copy/open above (it never gates re-entry).
     const eventId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const showReentry = !!(res.prev && cfg.lastFeedbackEventId); // a genuinely earlier note + a row to patch
+    // The file on disk is the source of truth for "polish still pending" (watcher state would miss
+    // hook-written pendings) — the card says so honestly instead of presenting a husk as final.
+    const polishPending = !!(res.file && noteEnrichment(res.file) === 'pending');
     openCard(
-      { nextMove: res.nextMove, copied, reentry: showReentry ? { title: res.prev.title } : null },
+      { nextMove: res.nextMove, copied, polishPending, reentry: showReentry ? { title: res.prev.title } : null },
       { folder, wrapId: res.wrapId, eventId, pressTs: new Date().toISOString(),
         prevEventId: showReentry ? cfg.lastFeedbackEventId : null, modelUsed: res.modelUsed || null,
         anchorVersion: res.anchorVersion || null, promptSrc: res.promptSrc || null }
@@ -1169,5 +1480,5 @@ ipcMain.on('regenerate-request', async (_e, r) => {
 
 // Tray-resident: closing the widget window does NOT quit. Quitting is explicit (quitApp / tray / shortcut).
 app.on('window-all-closed', () => { /* no-op: the tray keeps the app alive */ });
-app.on('before-quit', () => { app.isQuitting = true; if (tray) { try { tray.destroy(); } catch { /* ignore */ } tray = null; } });
+app.on('before-quit', () => { app.isQuitting = true; stopPolishWatch(); if (tray) { try { tray.destroy(); } catch { /* ignore */ } tray = null; } });
 app.on('will-quit', () => globalShortcut.unregisterAll());

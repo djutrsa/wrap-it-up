@@ -85,6 +85,7 @@
   .copyhint.ok{ color:var(--hint-accent); text-decoration:none; cursor:default; }
   .copied{ margin-top:6px; font-size:11px; color:rgba(255,247,236,.72); }
   .copied b{ color:var(--hint-accent); font-weight:700; }
+  .polish{ margin-top:6px; font-size:11px; font-style:italic; color:rgba(255,247,236,.62); }
 
   .q{ margin:11px 0 6px; font-size:12px; font-weight:650; color:rgba(255,250,244,.95); }
   .q em{ font-style:normal; text-decoration:underline; text-decoration-color:rgba(255,224,168,.5); text-underline-offset:2px; }
@@ -140,6 +141,7 @@
       <button class="copyhint" id="copyHint">copy</button>
     </div>
     <div class="copied" id="copied" hidden>next prompt <b>copied ✓</b></div>
+    <div class="polish" id="polish" hidden>AI polish still finishing — the note will sharpen in a minute.</div>
 
     <div id="ask">
       <div class="q">Is <em>this note</em> useful?</div>
@@ -219,7 +221,17 @@
     function reportSize(){ ipcRenderer.send('card-size', { height: Math.ceil(card.getBoundingClientRect().height + 14) }); }
 
     ipcRenderer.on('card-data', (_e, d) => {
-      moveEl.textContent = (d && d.nextMove) || 'Pick up where you left off.';
+      // While the detached AI polish is still running the note may carry only the local capture —
+      // say so instead of presenting a husk as final. A bare/placeholder next move (the "—" card)
+      // is REPLACED by the pending line; a real next move keeps it as a soft footnote.
+      const nm = ((d && d.nextMove) || '').trim();
+      const bare = !nm || /^—/.test(nm);
+      if (d && d.polishPending && bare) {
+        moveEl.textContent = 'AI polish still finishing — the note will sharpen in a minute.';
+      } else {
+        moveEl.textContent = nm || 'Pick up where you left off.';
+        if (d && d.polishPending) document.getElementById('polish').hidden = false;
+      }
       // Reveal "show more" only when the hint is genuinely clipped by the 2-line clamp; otherwise
       // it's already fully visible and a toggle would be noise. Measured after layout settles.
       requestAnimationFrame(() => {

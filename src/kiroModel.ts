@@ -73,7 +73,9 @@ export function callKiroCli(system: string, user: string, model?: string): Promi
     // in the project folder both tags its session record with the project cwd (future wrap-source
     // pollution) and picks up the project's .kiro/steering files into the enrichment prompt.
     let child;
-    try { child = spawn(bin, args, { shell: false, env: process.env, cwd: os.tmpdir() }); }
+    // windowsHide: under the detached enricher (no console) Windows would pop a visible console
+    // for this child — same fix as the claude -p transport (2026-07-05).
+    try { child = spawn(bin, args, { shell: false, env: process.env, cwd: os.tmpdir(), windowsHide: true }); }
     catch (e) { return reject(e); }
 
     let out = "", err = "";

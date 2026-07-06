@@ -16,7 +16,9 @@
 //   6. a pending note with NO sidecar exits clean and leaves the note standing;
 //   7. the detached child SURVIVES the hook that spawned it — session-end exits fast, the note
 //      transitions pending → failed afterwards (the whole point of the detach);
-//   8. the session-start injection says so when it hands off a pending note.
+//   8. the session-start injection says so when it hands off a pending note;
+//   9. `wrap --detach` (the widget's instant-wrap path) mirrors the hook detach contract: fast
+//      return with `enrichment:"pending"` in the JSON, then the child transitions the note alone.
 // Run via `npm test`.
 
 import * as assert from "assert";
@@ -244,6 +246,56 @@ console.log("enrich-pending test:");
       const ctx = String(out.hookSpecificOutput?.additionalContext || "");
       assert.ok(ctx.includes("AI polish hasn't finished"), "no pending notice in the injection:\n" + ctx);
       assert.ok(String(out.systemMessage || "").includes("still finishing"), "the visible cue hides the pending state:\n" + r.stdout);
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+  }
+}
+
+// ---- 9: wrap --detach (the widget's instant-wrap path) mirrors the hook detach contract ----
+{
+  const { home, proj } = world("detachflag");
+  try {
+    writeTranscript(home, proj, "own.jsonl", "widget-work.ts", NOW - 5 * MIN);
+    const t0 = Date.now();
+    const r = spawnSync(process.execPath, [CLI, "wrap", "--cwd", proj, "--source", "auto", "--detach"], {
+      env: { ...baseEnv(home), ANTHROPIC_API_KEY: "sk-ant-dummy-key-for-tests" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    const ms = Date.now() - t0;
+    let detachFile = "";
+    check("wrap --detach returns fast with enrichment:'pending' and does NOT enrich inline or self-spawn", () => {
+      assert.strictEqual(r.status, 0, r.stderr);
+      const j = JSON.parse(String(r.stdout).trim().split("\n").filter(Boolean).pop() as string);
+      detachFile = j.file;
+      assert.strictEqual(j.ok, true);
+      assert.strictEqual(j.enrichment, "pending", "result JSON hides the pending state: " + r.stdout);
+      assert.ok(fs.existsSync(j.file), "no note on disk");
+      assert.ok(ms < 30_000, `wrap took ${ms}ms — looks like it enriched inline`);
+      // The command must NOT spawn its own enricher (that grandchild blocks the widget's piped
+      // parent on Windows). The note stays pending until the CALLER runs enrich-pending. Give a
+      // self-spawn a generous window to prove it isn't happening.
+      const deadline = Date.now() + 8_000;
+      let md = readWrap(proj);
+      while (Date.now() < deadline) { sleep(500); md = readWrap(proj); }
+      md = readWrap(proj);
+      assert.ok(/^enrichment: pending$/m.test(md), "wrap --detach self-spawned an enricher — it must leave that to the caller:\n" + md.slice(0, 200));
+    });
+    check("…and an explicit enrich-pending (what the caller runs) transitions it: pending → failed", () => {
+      const er = runEnrichPending(home, detachFile, { ANTHROPIC_API_KEY: "sk-ant-dummy-key-for-tests" });
+      assert.strictEqual(er.status, 0, er.stderr);
+      const md = readWrap(proj);
+      assert.ok(/^enrichment: failed$/m.test(md), "enrich-pending didn't transition the note:\n" + md.slice(0, 300));
+    });
+    check("plain wrap (no flag) still reports the additive enrichment field", () => {
+      const r2 = spawnSync(process.execPath, [CLI, "wrap", "--cwd", proj, "--source", "auto"], {
+        env: { ...baseEnv(home), WRAPITUP_NO_LLM: "1" }, encoding: "utf8", timeout: 60_000,
+      });
+      assert.strictEqual(r2.status, 0, r2.stderr);
+      const j2 = JSON.parse(String(r2.stdout).trim().split("\n").filter(Boolean).pop() as string);
+      assert.ok(["pending", "complete", "failed"].includes(j2.enrichment), "enrichment field missing: " + r2.stdout);
     });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

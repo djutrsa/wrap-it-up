@@ -2,7 +2,7 @@
   "name": "wrap-it-up",
   "displayName": "Wrap It Up",
   "description": "One click wraps an AI coding session into a short re-entry note you can trust — what changed, what works, what broke, plus a paste-ready next prompt — saved as local markdown. Desktop widget for Claude Code and Kiro (CLI or IDE), plus a VS Code / Cursor button. It never commits, pushes, or acts for you.",
-  "version": "0.0.22",
+  "version": "0.0.23",
   "publisher": "wrapitup-dev",
   "private": true,
   "engines": {
@@ -83,6 +83,7 @@
     "test": "tsc -p ./ && node ./out/kiro.test.js && node ./out/kiroIde.test.js && node ./out/kiroModel.test.js && node ./out/staleness.test.js && node ./out/claudeCode.test.js && node ./out/hooks.test.js && node ./out/posthumousWrap.test.js && node ./out/sessionEndWrap.test.js && node ./out/sessionOff.test.js && node ./out/enrichPending.test.js && node ./out/enrichParity.test.js && node ./out/selftest.js --check",
     "npx:smoke": "node widget-lookfeel/desktop-widget/npx-smoke.js",
     "smoke:remote": "node widget-lookfeel/desktop-widget/remote-smoke.js",
+    "smoke:polish": "node widget-lookfeel/desktop-widget/polish-smoke.js",
     "start": "electron widget-lookfeel/desktop-widget/main.js",
     "build": "tsc -p .",
     "dev": "concurrently -k -n tsc,app \"tsc -w -p .\" \"electron widget-lookfeel/desktop-widget/main.js\"",

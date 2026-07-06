@@ -4,11 +4,17 @@
 // hook payload on stdin — against a synthetic ~/.claude/projects tree (HOME/USERPROFILE point at a
 // temp dir, which is how os.homedir() resolves on both platforms), so no real transcripts, wraps,
 // or settings are ever touched and no network is possible (enrichment is skipped by design on this
-// path; WRAPITUP_NO_LLM=1 is belt and braces). Five locked properties:
+// path; WRAPITUP_NO_LLM=1 is belt and braces). Locked properties:
 //   1. a dead transcript newer than the newest wrap → a new wrap is written AND the injection
 //      hands off THAT session, grounded in its evidence;
 //   2. clean-shutdown ordering (wrap newer than transcript) → no new wrap, old hand-off stands;
 //   3. only the current session's transcript exists → no wrap (the false-positive trap);
+//   3b. enrichment residue (no assistant record) → no recovery;
+//   3c. a dead transcript from moments ago = crash-relaunch continuation → recovery DEFERRED
+//       (no wrap, no cue) until a startup outside the window — the 2026-07-05 bun-crash loop;
+//   3d. a startup-crash husk in the real on-disk shape (bookkeeping + our own injected hand-off
+//       as `attachment` lines, zero user/assistant) → no recovery, injection never reads as work;
+//   3e. a hollow dead session + a dirty git tree → no recovery (git is not the session's story);
 //   4. detection/recovery failure → still exit 0, the previous hand-off still injected;
 //   5. a second startup after a recovery → no duplicate wrap (idempotent by construction).
 // Run via `npm test`.
@@ -137,6 +143,9 @@ console.log("posthumous wrap test:");
       const md = fs.readFileSync(path.join(proj, ".wrap-it-up", "wrapups", newest), "utf8");
       assert.ok(md.includes("posthumous-target.ts"), "note not grounded in the dead session's evidence");
       assert.ok(!md.includes("unrelated-new-work.ts"), "note leaked the CURRENT session's evidence");
+      // A chat-aware wrap must never carry the recorder's no-chat hedge (2026-07-04 mislabel):
+      // this note WAS distilled from the session transcript, and the summary must not deny it.
+      assert.ok(!md.includes("did not read your AI chat"), "chat-aware note claims chat-blindness:\n" + md);
     });
     check("second startup → no duplicate wrap, same hand-off (idempotent)", () => {
       const r2 = runHook(home, proj, current);
@@ -180,6 +189,123 @@ console.log("posthumous wrap test:");
       assert.strictEqual(wraps(proj).length, 0);
       assert.strictEqual(String(r.stdout).trim(), ""); // no wrap yet ⇒ nothing to inject either
     });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+  }
+}
+
+// ---- 3c: a crash-relaunch is a CONTINUATION, not a re-entry (the 2026-07-05 bun-crash loop) ----
+// A dead transcript that went quiet only moments ago means the user is right here, reloading a
+// crashed CLI — not returning from a walk-away. Recovery must defer (no wrap, no cue); the
+// fragment stays newer than the newest wrap, so the next startup OUTSIDE the window picks it up.
+{
+  const { home, proj } = world("contin");
+  try {
+    const oldWrap = writeOldWrap(proj, NOW - 120 * MIN);
+    // Substantive dead session (real turns + edits) — but it died 1 minute ago.
+    writeTranscript(home, proj, "just-crashed.jsonl", "mid-flight-work.ts", NOW - 1 * MIN);
+    const current = writeTranscript(home, proj, "current-session.jsonl", "reload.ts", NOW);
+    const r = runHook(home, proj, current);
+    check("dead transcript from moments ago → recovery deferred, old hand-off stands", () => {
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.strictEqual(wraps(proj).length, 1, "a crash-relaunch still produced a wrap");
+      assert.ok(!String(r.stderr).includes("ended without a wrap"), "recovery cue fired on a continuation");
+      assert.ok(String(r.stdout).includes(idOf(oldWrap)), "injection no longer hands off the real wrap");
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+  }
+}
+
+// ---- 3d: a startup-crash husk in the REAL on-disk shape must never trigger a recovery ----
+// Captured from a live bun-error crash (f29a9a75, 2026-07-05): Claude Code died right after
+// startup, leaving only bookkeeping lines and the hook injection as `attachment` records —
+// including our own re-entry hand-off text — and ZERO user/assistant messages. The injected
+// hand-off must never read as session activity (that would make each recovery seed the next).
+function writeStartupCrashTranscript(home: string, proj: string, name: string, mtime: number): string {
+  const dir = path.join(home, ".claude", "projects", "fixture-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  const T = new Date(mtime).toISOString();
+  const L = (o: unknown) => JSON.stringify(o);
+  const lines = [
+    L({ type: "last-prompt", timestamp: T, cwd: proj }),
+    L({ type: "mode", timestamp: T, cwd: proj }),
+    L({ type: "permission-mode", timestamp: T, cwd: proj }),
+    L({ type: "attachment", timestamp: T, cwd: proj, attachment: { type: "hook_success" } }),
+    L({ type: "attachment", timestamp: T, cwd: proj, attachment: { type: "hook_system_message", text: "Wrap It Up: hand-off loaded" } }),
+    L({ type: "attachment", timestamp: T, cwd: proj, attachment: { type: "hook_additional_context", text: "Wrap It Up — re-entry hand-off from the last session.\nNext move: re-run the auth suite" } }),
+    L({ type: "system", timestamp: T, cwd: proj, content: "<command-name>/model</command-name>" }),
+  ];
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
+  fs.utimesSync(file, new Date(mtime), new Date(mtime));
+  return file;
+}
+{
+  const { home, proj } = world("husk");
+  try {
+    const oldWrap = writeOldWrap(proj, NOW - 120 * MIN);
+    // Old enough to clear the continuation window — only its emptiness can (and must) exclude it.
+    writeStartupCrashTranscript(home, proj, "startup-crash.jsonl", NOW - 30 * MIN);
+    const current = writeTranscript(home, proj, "current-session.jsonl", "new-work.ts", NOW);
+    const r = runHook(home, proj, current);
+    check("startup-crash husk (real shape, injection only) → NO recovery, old hand-off stands", () => {
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.strictEqual(wraps(proj).length, 1, "a wrap was written off a startup-crash husk");
+      assert.ok(String(r.stdout).includes(idOf(oldWrap)), "injection no longer hands off the real wrap:\n" + r.stdout);
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(proj, { recursive: true, force: true });
+  }
+}
+
+// ---- 3e: git dirtiness alone must never justify a posthumous recovery ----
+// A dead session with an assistant record but NO conversation text and NO tool events has no
+// story of its own; mid-project the working tree is ALWAYS dirty, so counting git changes as
+// "not empty" made every crashed husk pass the gate (the 2026-07-05 loop's second leg). The
+// posthumous path must key off session-native substance only.
+function writeHollowTranscript(home: string, proj: string, name: string, mtime: number): string {
+  const dir = path.join(home, ".claude", "projects", "fixture-slug");
+  fs.mkdirSync(dir, { recursive: true });
+  const T = new Date(mtime).toISOString();
+  const L = (o: unknown) => JSON.stringify(o);
+  const lines = [
+    L({ type: "user", timestamp: T, cwd: proj, message: { role: "user", content: [{ type: "text", text: "hello" }] } }),
+    // Assistant record exists (so it reads as a session, not residue) but carries no text and no tools.
+    L({ type: "assistant", timestamp: T, message: { role: "assistant", content: [{ type: "text", text: "" }] } }),
+  ];
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
+  fs.utimesSync(file, new Date(mtime), new Date(mtime));
+  return file;
+}
+{
+  const { home, proj } = world("dirtygit");
+  const canGit = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0;
+  try {
+    if (!canGit) {
+      console.log("  skip git dirtiness test (git not available)");
+    } else {
+      // A real dirty repo: committed file, then modified — exactly the mid-project state.
+      const run = (args: string[]) => spawnSync("git", args, { cwd: proj, encoding: "utf8" });
+      run(["init"]);
+      run(["config", "user.email", "t@t"]); run(["config", "user.name", "t"]);
+      fs.writeFileSync(path.join(proj, "app.ts"), "export const x = 1;\n", "utf8");
+      run(["add", "."]); run(["commit", "-m", "seed"]);
+      fs.writeFileSync(path.join(proj, "app.ts"), "export const x = 2;\n", "utf8"); // dirty
+      const oldWrap = writeOldWrap(proj, NOW - 120 * MIN);
+      writeHollowTranscript(home, proj, "hollow.jsonl", NOW - 30 * MIN);
+      const current = writeTranscript(home, proj, "current-session.jsonl", "new-work.ts", NOW);
+      const r = runHook(home, proj, current);
+      check("hollow dead session + dirty git → NO recovery (git is not the session's story)", () => {
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.strictEqual(wraps(proj).length, 1, "git dirtiness alone justified a recovery");
+        assert.ok(String(r.stdout).includes(idOf(oldWrap)), "injection no longer hands off the real wrap");
+      });
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(proj, { recursive: true, force: true });

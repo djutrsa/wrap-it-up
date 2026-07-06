@@ -201,7 +201,10 @@ function runClaudeCli(modelArg: string, effort: string, system: string, user: st
     // the residue lands in a slug no wrap will ever look at.
     let child;
     try {
-      child = spawn(`claude -p --output-format json --safe-mode --tools ""${modelFlag}`, { shell: true, env, cwd: os.tmpdir() });
+      // windowsHide: when this runs under the DETACHED enricher (which has no console), Windows
+      // otherwise creates a NEW visible console for the shell — an empty black window popping up
+      // on every hook-fired enrichment ("the empty claude window", 2026-07-05).
+      child = spawn(`claude -p --output-format json --safe-mode --tools ""${modelFlag}`, { shell: true, env, cwd: os.tmpdir(), windowsHide: true });
     } catch (e) {
       return reject(e);
     }
@@ -376,14 +379,17 @@ function readFolderMode(folder: string): string {
 // captured — no session events, no conversation, no uncommitted git changes. An automatic wrap
 // with nothing to say must say nothing: on 2026-07-02 an auto-fired empty note became "latest"
 // and buried a real wrap written 2 seconds earlier. Explicit wraps still write the honest empty
-// note (the user clicked; silence would read as a failed click). All default off — behavior for
-// existing callers is byte-identical.
+// note (the user clicked; silence would read as a failed click). The "session" variant (the
+// posthumous path) ignores git changes: they are evidence about the working tree, not about the
+// dead session being judged — mid-project the tree is always dirty, so counting them let hollow
+// crash fragments pass (2026-07-05). All default off — behavior for existing callers is
+// byte-identical.
 // `opts.sessionOff` marks a wrap that is git-only by the user's PERSISTED choice (not a fallback):
 // the note gets a visible "session reading off" header line via ctx.sessionReadingOff.
 async function doWrap(
   folder: string,
   source: string,
-  opts?: { transcript?: { src: SessionSource; file: string }; skipEnrich?: boolean; skipIfEmpty?: boolean; sessionOff?: boolean }
+  opts?: { transcript?: { src: SessionSource; file: string }; skipEnrich?: boolean; skipIfEmpty?: boolean | "session"; sessionOff?: boolean }
 ): Promise<{ file: string; wrap: WrapUp; usedSource: string; model?: string; warning?: string } | null> {
   let ctx: SessionContext | null = null;
   let usedSource = "git";
@@ -411,7 +417,8 @@ async function doWrap(
     const replies = ctx.conversation ? ctx.conversation.filter((t) => t.role === "assistant").length : 0;
     const changed = (ctx.git && ctx.git.changedFiles ? ctx.git.changedFiles.length : 0) +
       ctx.derived.created.length + ctx.derived.touched.length;
-    if (!ctx.events.length && !replies && !changed) return null; // nothing captured — see contract above
+    // "session" = session-native substance only (see contract above): git changes can't save it.
+    if (!ctx.events.length && !replies && (opts.skipIfEmpty === "session" || !changed)) return null;
   }
 
   // DOMAIN MODE. Two EXPLICIT opt-ins, never content sniffing: the WRAPITUP_MODE env var
@@ -593,6 +600,7 @@ async function doEnrichPending(wrapFile: string): Promise<void> {
 // fresh note up by itself). Consent class: the session-boundary `hooks install` opt-in the user
 // already gave (invariant #1) — a boundary trigger, never idle detection, no new dialog.
 // Returns whether a wrap was actually recovered, so the caller's visible cue can say so.
+const CONTINUATION_MS = 5 * 60 * 1000; // dead-transcript age below this = crash-relaunch, not re-entry
 async function maybePosthumousWrap(folder: string, payload: any): Promise<boolean> {
   // The current session's transcript_path is the exclusion key — without it, a naive "newest
   // transcript newer than newest wrap" would posthumous-wrap the brand-new session itself on
@@ -617,6 +625,14 @@ async function maybePosthumousWrap(folder: string, payload: any): Promise<boolea
   const best = candidates.sort((a, b) => b.mtime - a.mtime)[0];
   if (!best) return false;
 
+  // A dead transcript that went quiet only moments ago is a crash-relaunch CONTINUATION, not a
+  // re-entry: the user is right here, reloading a CLI that just died (bun-error crash loops made
+  // recovery fire on every reload — 2026-07-05 — piling junk-latest notes and enrichment spend on
+  // top of a user who never left). Defer, don't skip: the fragment stays newer than the newest
+  // wrap, so the FIRST startup outside this window recovers it — the note lands when a real
+  // return happens, which is the only moment it's worth anything.
+  if (Date.now() - best.mtime < CONTINUATION_MS) return false;
+
   // A clean shutdown writes the SessionEnd wrap AFTER the transcript's last line, so normally
   // wrapTime > transcript mtime and this stays quiet; the margin absorbs clock skew. The wrap this
   // path writes is itself newer than the dead transcript, so a second startup finds nothing —
@@ -627,9 +643,11 @@ async function maybePosthumousWrap(folder: string, payload: any): Promise<boolea
   // Wrap the dead session's EXPLICIT transcript (re-resolving would find the current one), local
   // only: enrichment is skipped so session start stays snappy (this injection blocks startup) —
   // the caller's pending-note check then hands the polish to a detached enricher.
-  // skipIfEmpty: a dead transcript that parses to nothing must not manufacture an empty "latest"
-  // note over a real one — the existing hand-off stands and the notice below stays honest.
-  const r = await doWrap(folder, best.src.name, { transcript: { src: best.src, file: best.file }, skipEnrich: true, skipIfEmpty: true });
+  // skipIfEmpty "session": a dead transcript with no story OF ITS OWN (no conversation, no tool
+  // events) must not manufacture a "latest" note over a real one. Git dirtiness must NOT count
+  // here — mid-project the tree is always dirty, and it's evidence about the working tree, not
+  // about the dead session (counting it let every crashed husk pass the gate, 2026-07-05).
+  const r = await doWrap(folder, best.src.name, { transcript: { src: best.src, file: best.file }, skipEnrich: true, skipIfEmpty: "session" });
   if (r) process.stderr.write(`[wrap-it-up] the previous ${best.src.name} session ended without a wrap — recovered it\n`);
   return !!r;
 }
@@ -907,7 +925,16 @@ async function main(): Promise<void> {
     // no matter what --source says, and stamps the note with an honest "session reading off" header
     // line. Distinct from a plain `--source git` (a this-time decline — no header line).
     const sessionOff = args.includes("--session-off");
-    const res = await doWrap(folder, sessionOff ? "git" : source, sessionOff ? { sessionOff: true } : undefined);
+    // --detach (widget path): the local capture returns immediately (`enrichment: "pending"` in the
+    // JSON) and the CALLER arranges the background polish. NOTE: this command must NOT spawn the
+    // enricher itself — when the widget runs this via an ELECTRON_RUN_AS_NODE child with a piped
+    // stdout, a detached grandchild inherits that pipe on Windows and the parent's `close` doesn't
+    // fire until enrichment finishes (~30s), defeating the instant return (2026-07-04 incident:
+    // the widget swept for ~26s). So the long-lived widget process owns the spawn; the session-end
+    // hook keeps its own spawn (it runs under `node`, short-lived, so the detach is clean there).
+    const detach = args.includes("--detach");
+    const opts = sessionOff || detach ? { ...(sessionOff ? { sessionOff: true } : {}), ...(detach ? { skipEnrich: true } : {}) } : undefined;
+    const res = await doWrap(folder, sessionOff ? "git" : source, opts);
     if (!res) return; // unreachable (explicit wraps never pass skipIfEmpty) — but never crash on it
     const { file, wrap, usedSource, model, warning } = res;
     if (args.includes("--quiet")) return; // hook mode: the note on disk is the whole output
@@ -916,12 +943,12 @@ async function main(): Promise<void> {
     if (args.includes("--json")) {
       // The machine face (remote/Stage-2 consumers): full wrap object + the rendered note, one line.
       process.stdout.write(
-        JSON.stringify({ ok: true, file, wrapId: wrapIdFromFile(file), title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, ...(warning ? { warning } : {}), wrap, markdown: md }) + "\n"
+        JSON.stringify({ ok: true, file, wrapId: wrapIdFromFile(file), title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, enrichment: wrap.enrichment, ...(warning ? { warning } : {}), wrap, markdown: md }) + "\n"
       );
       return;
     }
     process.stdout.write(
-      JSON.stringify({ ok: true, file, title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, ...(warning ? { warning } : {}) }) + "\n"
+      JSON.stringify({ ok: true, file, title: wrap.title, status: wrap.status, nextMove, source: usedSource, model: model || null, enrichment: wrap.enrichment, ...(warning ? { warning } : {}) }) + "\n"
     );
   } else if (cmd === "show") {
     // The human face of the headless path: print the latest note's markdown as-is.

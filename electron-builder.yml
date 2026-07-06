@@ -40,6 +40,7 @@ files:
   - "!widget-lookfeel/desktop-widget/e2e-headless.js"
   - "!widget-lookfeel/desktop-widget/telemetry-privacy.check.js"
   - "!widget-lookfeel/desktop-widget/lifecycle-smoke.js"
+  - "!widget-lookfeel/desktop-widget/polish-smoke.js"
   - "!widget-lookfeel/desktop-widget/package-lock.json"
 
 # CRITICAL: the engine is spawned as a real child process (process.execPath +

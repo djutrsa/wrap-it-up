@@ -1,10 +1,15 @@
 # Wrap It Up
 
+[![npm version](https://img.shields.io/npm/v/wrap-it-up)](https://www.npmjs.com/package/wrap-it-up)
+[![npm downloads](https://img.shields.io/npm/dw/wrap-it-up)](https://www.npmjs.com/package/wrap-it-up)
+[![license](https://img.shields.io/npm/l/wrap-it-up)](LICENSE)
+![platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-6c655a)
+
 **One click turns a messy AI coding session into a note you can trust — what changed, what actually works, what broke, and the exact prompt to resume. One click brings you back.**
 
 *A tiny always-on-top desktop widget for Claude Code and Kiro (CLI or IDE) — with a lighter VS Code / Cursor button too.*
 
-<img src="media/wrap-it-up-widget.png" alt="The Wrap It Up widget — one calm button, always on top" width="307">
+<img src="docs/assets/loop.gif" alt="The loop: press Wrap it up and the note saves; press Where was I? and your next prompt is copied and the re-entry card shows your one next move" width="720">
 
 When you step away from a Claude Code or Kiro session, git keeps your *files* — but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI, saved as plain markdown on your machine.
 
@@ -25,7 +30,15 @@ A small floating widget appears, already pointed at your current folder — noth
 - **What changed · what's working · what's broken** — based on what actually happened, not guesses
 - a quick status and a draft commit message
 
-Come back later, tap **Where was I?**, and it reopens your files and hands you the note. You're back in the flow before the coffee's poured.
+<img src="docs/assets/wrap-note-stripe.png" alt="A wrap note: where to pick up, the paste-ready prompt, summary, what changed, current status, what works, what is broken or uncertain, captured context, and a draft commit message" width="540">
+
+Come back later, tap **Where was I?**, and it reopens your files and hands you the note. You're back in the flow before the coffee's poured. The re-entry card leads with the one next move — whatever kind of stopping point you left at:
+
+<p>
+  <img src="docs/assets/card-1-stripe-amber.png" alt="Re-entry card: a mid-debugging stop — the next move points at the failing signature check" width="265">
+  <img src="docs/assets/card-2-s3-purple.png" alt="Re-entry card: a clean stopping point — the next move is a decision, not a fix" width="265">
+  <img src="docs/assets/card-3-csv-space-blue.png" alt="Re-entry card: another session, another next move" width="265">
+</p>
 
 ## Where it lives
 
@@ -52,29 +65,13 @@ It only tells you things it actually saw. When it isn't sure, it *says so* — t
 
 ## On a remote dev box (SSH)
 
-Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there — where your repo and your AI session's transcript actually live. No display needed, nothing heavy downloaded. One command does the right thing:
+Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there — where your repo and your AI session's transcript actually live. No display needed, nothing heavy downloaded:
 
 ```bash
-npx wrap-it-up         # no screen? wraps this folder right now, shows your note,
-                       # and offers to make it automatic (one y/N, exact change shown first)
-npx wrap-it-up wrap    # just wrap: → .wrap-it-up/wrapups/<timestamp>.md
-npx wrap-it-up show    # prints your latest note
+npx wrap-it-up    # no screen? wraps this folder right now and shows your note
 ```
 
-Want the loop to close itself? Install the hand-off hooks once per project:
-
-```bash
-npm i -g wrap-it-up                     # or stay on `npx wrap-it-up …` — either works
-wrap-it-up hooks install                # Claude Code: end a session → a wrap is saved;
-                                        #              start one → it opens with your latest hand-off
-wrap-it-up hooks install --agent kiro   # Kiro: keeps a small steering file carrying your latest hand-off
-```
-
-It shows you the exact change before writing anything and asks first; `wrap-it-up hooks uninstall` removes exactly what it added. The installer proves the hook actually fires before writing it (and refuses if it can't), so the safety net you think you have is the one you have. Killed the terminal instead of ending the session? The next session start notices, wraps the dead session from its transcript, and hands you *that* note. The AI-polished wording works through your existing `claude` login, an `ANTHROPIC_API_KEY`, or your Kiro login — and without any of those you still get the plain, grounded note.
-
-Using VS Code over Remote-SSH? The in-editor button runs on the remote host too (it's a workspace extension), so the recorder, your repo, and your notes stay together on the box.
-
-**And your laptop widget can watch that box.** Right-click the widget (or its tray icon) → **Add remote project (SSH)…**, give it `user@devbox:/path/to/repo`, and the Wrap button now reaches over your own SSH keys, wraps on the devbox, and brings just the note home — "Where was I?" works before you've even SSH'd back in. It never stores a password, and if the box is unreachable it says *couldn't reach* honestly instead of showing you something stale.
+Two more pieces when you want them: **hand-off hooks** that wrap a session the moment it ends (and hand you the note when the next one starts), and the **laptop widget watching the box over your own SSH keys** — so "Where was I?" works before you've even SSH'd back in. The full guide, including exactly what the hook installer will and won't touch, lives in [docs/remote-ssh.md](docs/remote-ssh.md).
 
 ## How it works — and why
 
@@ -92,14 +89,14 @@ Use both — they do different jobs. `--resume` re-opens the conversation on the
 
 Run it like any other desktop app — **auto-starting on login, living in your system tray, no terminal needed.**
 
-**Windows — just download it:** grab the latest **installer `.exe`** (or the no-install **portable `.exe`**) from the [**Releases page**](https://github.com/djutrsa/wrap-it-up/releases/latest) and run it.
-
-**macOS / Linux — no packaged download yet: build it yourself (two commands below), or just keep using `npx wrap-it-up`:**
+**macOS / Linux:** `npx wrap-it-up` runs the full widget with nothing to install — that's the recommended way today, since there's no packaged download yet. Want a proper app in your dock anyway? Build it yourself in two commands:
 
 ```bash
-npm run dist:win    # on Windows → dist/ : an installer .exe and a portable .exe
 npm run dist:mac    # on macOS   → dist/ : a .dmg
+npm run dist:win    # on Windows → dist/ : an installer .exe and a portable .exe
 ```
+
+**Windows — just download it:** grab the latest **installer `.exe`** (or the no-install **portable `.exe`**) from the [**Releases page**](https://github.com/djutrsa/wrap-it-up/releases/latest) and run it.
 
 Install it and it stays out of your way: it comes up quietly in the tray when you log in, and a single running copy is enough no matter how many times you launch it. No `claude` CLI? Right-click the tray → **Set Claude API key…** and the AI wraps work from your key alone (stored locally, encrypted when your OS supports it; the plain, no-AI wrap always works too). **Already using Kiro? You don't even need a key — the AI wraps run through your existing Kiro login.**
 
@@ -118,6 +115,10 @@ npm run dev
 `npm run dev` builds the engine, watches it for changes, and launches the **desktop widget** (the main surface). Right-click the widget — or its tray icon — to choose which project it watches (it also asks the first time you wrap). Your notes land in a local `.wrap-it-up/` folder.
 
 Prefer the in-editor button? Open the folder in VS Code / Cursor and press **F5**, then click **Wrap it up**.
+
+## Contributing
+
+Issues and questions are genuinely welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the project and what to expect.
 
 ## License
 
