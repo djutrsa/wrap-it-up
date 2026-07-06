@@ -9,7 +9,7 @@
 
 *A tiny always-on-top desktop widget for Claude Code and Kiro (CLI or IDE) — with a lighter VS Code / Cursor button too.*
 
-<img src="docs/assets/loop.gif" alt="The loop: press Wrap it up and the note saves; press Where was I? and your next prompt is copied and the re-entry card shows your one next move" width="720">
+<img src="docs/assets/loop.gif" alt="The loop: press Wrap it up and the note saves; press Where was I? and your next prompt is copied and the re-entry card shows your one next move">
 
 When you step away from a Claude Code or Kiro session, git keeps your *files* — but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI, saved as plain markdown on your machine.
 
