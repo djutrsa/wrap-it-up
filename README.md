@@ -61,7 +61,7 @@ It only tells you things it actually saw. When it isn't sure, it *says so* — t
 - Your notes, session data, and settings live **on your machine** — plain local markdown in a `.wrap-it-up/` folder, no account, no cloud copy.
 - It scrubs obvious secrets — keys, tokens, passwords — before writing anything down (best-effort, not a guarantee).
 - **Telemetry is off by default.** There's an optional "Share anonymous usage data" toggle; turn it on and it sends only anonymous metadata (your rating, a "what was off" tag, coarse timings, version numbers, a random install id) — **never your code, prompts, or the wrap text**.
-- The only things that ever leave your computer: the optional, consented AI request — a redacted digest of your session (skippable; the plain note always works) — and, **only if you opt in**, the anonymous usage metadata above. Nothing else.
+- The only things that ever leave your computer: the AI enrichment you ask for — a redacted summary sent to the AI model, skippable (the plain note always works) — and, **only if you opt in**, the anonymous usage metadata above, the one thing that ever reaches *us*. Nothing else.
 
 ## On a remote dev box (SSH)
 
