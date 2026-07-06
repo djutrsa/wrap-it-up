@@ -5,13 +5,13 @@
 [![license](https://img.shields.io/npm/l/wrap-it-up)](LICENSE)
 ![platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-6c655a)
 
-**One click turns a messy AI coding session into a note you can trust — what changed, what actually works, what broke, and the exact prompt to resume. One click brings you back.**
+**One click turns a messy AI coding session into a note you can trust: what changed, what actually works, what broke, and the exact prompt to resume. One click brings you back.**
 
-*A tiny always-on-top desktop widget for Claude Code and Kiro (CLI or IDE) — with a lighter VS Code / Cursor button too.*
+*A tiny always-on-top desktop widget for Claude Code and Kiro, CLI or IDE (with a lighter VS Code / Cursor button too).*
 
 <img src="docs/assets/loop.gif" alt="The loop: press Wrap it up and the note saves; press Where was I? and your next prompt is copied and the re-entry card shows your one next move">
 
-When you step away from a Claude Code or Kiro session, git keeps your *files* — but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI, saved as plain markdown on your machine.
+When you step away from a Claude Code or Kiro session, git keeps your *files*, but the *story* evaporates: what you changed, what's working, what's broken, what you were about to do next. Wrap It Up writes the story down: a short, trustworthy note plus a **paste-ready prompt** you can hand straight back to your AI (saved as plain markdown, on your machine).
 
 ## Try it in one command
 
@@ -19,7 +19,7 @@ When you step away from a Claude Code or Kiro session, git keeps your *files* �
 npx wrap-it-up
 ```
 
-A small floating widget appears, already pointed at your current folder — nothing added to your project — on macOS / Windows / Linux. Click **Wrap it up** when you stop. Click **Where was I?** when you're back: your note reopens and the paste-ready prompt is already on your clipboard.
+A small floating widget appears, already pointed at your current folder, on macOS / Windows / Linux. Nothing is added to your project (the widget runtime, ~150MB, downloads once into your home folder and is reused after that). Click **Wrap it up** when you stop. Click **Where was I?** when you're back: your note reopens and the paste-ready prompt is already on your clipboard.
 
 *Early and experimental. Runs on your machine. No tracking by default.*
 
@@ -32,7 +32,7 @@ A small floating widget appears, already pointed at your current folder — noth
 
 <img src="docs/assets/wrap-note-stripe.png" alt="A wrap note: where to pick up, the paste-ready prompt, summary, what changed, current status, what works, what is broken or uncertain, captured context, and a draft commit message" width="540">
 
-Come back later, tap **Where was I?**, and it reopens your files and hands you the note. You're back in the flow before the coffee's poured. The re-entry card leads with the one next move — whatever kind of stopping point you left at:
+Come back later, tap **Where was I?**, and it reopens your files and hands you the note. The re-entry card leads with your one next move, whatever kind of stopping point you left at:
 
 <p>
   <img src="docs/assets/card-1-stripe-amber.png" alt="Re-entry card: a mid-debugging stop — the next move points at the failing signature check" width="265">
@@ -42,19 +42,19 @@ Come back later, tap **Where was I?**, and it reopens your files and hands you t
 
 ## Where it lives
 
-Mainly as a small **floating widget** on your desktop — always on top, never in the way, and it works whether you code in **Claude Code** or **Kiro** (CLI *or* IDE). One calm little pill:
+Mainly as a small **floating widget** on your desktop: always on top, out of the way, and it works whether you code in **Claude Code** or **Kiro** (CLI *or* IDE). One calm little pill:
 
 - **Wrap it up** saves your place.
-- **Where was I?** appears once you have something to come back to. Tap it and you're back — your paste-ready prompt is copied and your note reopens. Once you've returned, it tucks itself away, so the widget rests at a single calm button until your next wrap.
-- **Drag** it anywhere by the grip on the left. **Right-click the widget — or its system-tray icon —** for everything else: **auto-wrap on session end** (a wrap saves itself when a Claude Code session ends there), which AI session it reads (Claude Code or Kiro), a Claude API key, start-at-login, whether pick-up reopens the note in your editor, and quit.
-- Once installed, it **starts with your computer** and waits quietly in the **system tray** — close the little widget and it just tucks away there, ready when you need it (it only quits when you tell it to).
-- When you come back, it quietly asks whether the note actually got you back in. Your answer stays on your machine (shared only if you've turned on "Share anonymous usage data") — it just helps the notes get better over time.
+- **Where was I?** appears once you have something to come back to. Tap it and you're back (your paste-ready prompt is copied and your note reopens). After you return it hides again, and the widget rests at a single button until your next wrap.
+- **Drag** it anywhere by the grip on the left. **Right-click the widget (or its system-tray icon)** for everything else: **auto-wrap on session end** (a wrap saves itself when a Claude Code session ends there), which AI session it reads (Claude Code or Kiro), a Claude API key, start-at-login, whether pick-up reopens the note in your editor, and quit.
+- Once installed, it **starts with your computer** and waits in the **system tray**. Closing the widget just sends it there, ready for next time (it only quits when you tell it to).
+- When you come back, it asks one small question: did the note actually get you back in? Your answer stays on your machine (shared only if you've turned on "Share anonymous usage data") and helps the notes get better over time.
 
-Prefer to stay inside your IDE? There's also a lighter **button for VS Code / Cursor** — convenient if you never leave the editor, though it only sees what happens there. The widget does more (see below).
+Prefer to stay inside your IDE? There's also a lighter **button for VS Code / Cursor** (convenient if you never leave the editor, though it only sees what happens there). The widget does more (see below).
 
 ## Why you can trust it
 
-It only tells you things it actually saw. When it isn't sure, it *says so* — the status literally reads **Unknown** — an honest "not sure" beats a confident wrong guess that marches you down the wrong path. And it does **nothing** on your behalf: it never commits, pushes, or sends your work off somewhere. It just writes you a note.
+It only tells you things it actually saw. When it isn't sure, it *says so* (the status literally reads **Unknown**), because an honest "not sure" beats a confident wrong guess that marches you down the wrong path. And it does **nothing** on your behalf: it never commits, pushes, or sends your work off somewhere. It just writes you a note.
 
 ## Private by default
 
@@ -65,31 +65,31 @@ It only tells you things it actually saw. When it isn't sure, it *says so* — t
 
 ## On a remote dev box (SSH)
 
-Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there — where your repo and your AI session's transcript actually live. No display needed, nothing heavy downloaded:
+Code on a devbox or Codespace through Claude Code or Kiro in the terminal? The note-writing engine runs right there, where your repo and your AI session's transcript actually live (no display needed, nothing heavy downloaded):
 
 ```bash
 npx wrap-it-up    # no screen? wraps this folder right now and shows your note
 ```
 
-Two more pieces when you want them: **hand-off hooks** that wrap a session the moment it ends (and hand you the note when the next one starts), and the **laptop widget watching the box over your own SSH keys** — so "Where was I?" works before you've even SSH'd back in. The full guide, including exactly what the hook installer will and won't touch, lives in [docs/remote-ssh.md](docs/remote-ssh.md).
+Two more pieces when you want them: **hand-off hooks** that wrap a session the moment it ends (and hand you the note when the next one starts), and the **laptop widget watching the box over your own SSH keys**, so "Where was I?" works before you've even SSH'd back in. The full guide, including exactly what the hook installer will and won't touch, lives in [docs/remote-ssh.md](docs/remote-ssh.md).
 
 ## How it works — and why
 
 A few deliberate choices under the hood:
 
-- **It watches as you go; it doesn't reconstruct at the last second.** A lightweight recorder logs what actually happens — edits, errors that appear and clear, command results — and grounds the note in that. The **desktop widget** is the fuller experience: **with your okay, it also reads your AI session's transcript — a local file on your machine, never a running app** — so the note knows what you were *trying* to do — whether you code in **Claude Code** or **Kiro** (CLI or IDE). The in-editor button is lighter — it reads only editor evidence, not your AI chat.
-- **The button waits; it never guesses you're back.** Wrapping up sets a quiet marker, and "Where was I?" lights up beside it — there's no fragile "are they back yet?" detection to get wrong. The marker clears only when *you* act (pick it up, wrap again, or dismiss), never on a stray keystroke — because mis-guessing "was that a real edit?" is exactly how a safety net vanishes at the worst moment. ("Where was I?" also stays hidden until there's actually something to return to.)
-- **The truth comes from artifacts, not vibes.** Status and "what works / what broke" are grounded in real captured signals — a passed or failed run, an error that appeared or cleared, a diff hunk — so the note can't claim something the work doesn't back up. No signal? It says "Unknown" instead of bluffing — an honest blank beats a confident wrong turn.
+- **It watches as you go; it doesn't reconstruct at the last second.** A lightweight recorder logs what actually happens (edits, errors that appear and clear, command results) and grounds the note in that. The **desktop widget** is the fuller experience: **with your okay, it also reads your AI session's transcript (a local file on your machine, never a running app)** so the note knows what you were *trying* to do, whether you code in **Claude Code** or **Kiro** (CLI or IDE). The in-editor button is lighter: it reads only editor evidence, not your AI chat.
+- **The button waits; it never guesses you're back.** Wrapping up sets a marker, and "Where was I?" lights up beside it (there's no fragile "are they back yet?" detection to get wrong). The marker clears only when *you* act (pick it up, wrap again, or dismiss), never on a stray keystroke, because mis-guessing "was that a real edit?" is exactly how a safety net vanishes at the worst moment. ("Where was I?" also stays hidden until there's actually something to return to.)
+- **The truth comes from artifacts, not vibes.** Status and "what works / what broke" are grounded in real captured signals (a passed or failed run, an error that appeared or cleared, a diff hunk), so the note can't claim something the work doesn't back up. No signal? It says "Unknown" instead of bluffing.
 
 ## "Why not just `claude --resume`?"
 
-Use both — they do different jobs. `--resume` re-opens the conversation on the same machine so you can keep typing; it hands back the scrollback, not the state of the work. A chat recap has the same limit: it repeats what the model *said* it did, which after a messy session isn't always what happened. Wrap It Up writes down what the captured evidence shows — run results, errors, diffs — in a plain markdown file that outlives the session, works for Kiro too, and can be handed to a teammate or a fresh agent. Wrap when you leave; resume if you want the chat back.
+Use both (they do different jobs). `--resume` re-opens the conversation on the same machine so you can keep typing; it hands back the scrollback, not the state of the work. A chat recap has the same limit: it repeats what the model *said* it did, which after a messy session isn't always what happened. Wrap It Up writes down what the captured evidence shows (run results, errors, diffs) in a plain markdown file that outlives the session, works for Kiro too, and can be handed to a teammate or a fresh agent. Wrap when you leave; resume if you want the chat back.
 
 ## Install it as a real app
 
-Run it like any other desktop app — **auto-starting on login, living in your system tray, no terminal needed.**
+Run it like any other desktop app: **auto-starting on login, living in your system tray, no terminal needed.**
 
-**macOS / Linux:** `npx wrap-it-up` runs the full widget with nothing to install — that's the recommended way today, since there's no packaged download yet. Want a proper app in your dock anyway? Build it yourself in two commands:
+**macOS / Linux:** `npx wrap-it-up` runs the full widget without installing anything into your dock or PATH (the first run downloads the widget runtime, ~150MB, into a local cache; later runs reuse it). That's the recommended way today, since there's no packaged download yet. Want a proper app anyway? Build it yourself in two commands:
 
 ```bash
 npm run dist:mac    # on macOS   → dist/ : a .dmg
@@ -98,7 +98,7 @@ npm run dist:win    # on Windows → dist/ : an installer .exe and a portable .e
 
 **Windows — just download it:** grab the latest **installer `.exe`** (or the no-install **portable `.exe`**) from the [**Releases page**](https://github.com/djutrsa/wrap-it-up/releases/latest) and run it.
 
-Install it and it stays out of your way: it comes up quietly in the tray when you log in, and a single running copy is enough no matter how many times you launch it. No `claude` CLI? Right-click the tray → **Set Claude API key…** and the AI wraps work from your key alone (stored locally, encrypted when your OS supports it; the plain, no-AI wrap always works too). **Already using Kiro? You don't even need a key — the AI wraps run through your existing Kiro login.**
+Install it and it keeps to the background: it comes up in the tray when you log in, and a single running copy is enough no matter how many times you launch it. No `claude` CLI? Right-click the tray → **Set Claude API key…** and the AI wraps work from your key alone (stored locally, encrypted when your OS supports it; the plain, no-AI wrap always works too). **Already using Kiro? You don't even need a key (the AI wraps run through your existing Kiro login).**
 
 These builds aren't code-signed yet, so your OS warns you once on first run:
 
@@ -112,14 +112,14 @@ npm install
 npm run dev
 ```
 
-`npm run dev` builds the engine, watches it for changes, and launches the **desktop widget** (the main surface). Right-click the widget — or its tray icon — to choose which project it watches (it also asks the first time you wrap). Your notes land in a local `.wrap-it-up/` folder.
+`npm run dev` builds the engine, watches it for changes, and launches the **desktop widget** (the main surface). Right-click the widget (or its tray icon) to choose which project it watches (it also asks the first time you wrap). Your notes land in a local `.wrap-it-up/` folder.
 
 Prefer the in-editor button? Open the folder in VS Code / Cursor and press **F5**, then click **Wrap it up**.
 
 ## Contributing
 
-Issues and questions are genuinely welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the project and what to expect.
+Issues and questions are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the project and what to expect).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT (see [LICENSE](LICENSE)).
