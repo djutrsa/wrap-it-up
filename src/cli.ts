@@ -131,7 +131,7 @@ function buildCtx(folder: string): SessionContext {
 // editor recorder feeds).
 function buildCtxFromTranscript(folder: string, file: string, src: SessionSource): SessionContext {
   const events = src.transcriptToEvents(file, folder);
-  const conversation = src.transcriptToConversation(file); // chat-AWARE signal (reduced to a digest at enrich time)
+  const conversation = src.transcriptToConversation(file, folder); // chat-AWARE signal (reduced to a digest at enrich time)
   const git = readGit(folder);
   const derived = reconcileGitStatus(reduceEvents(events), git);
   const changed = [...new Set([...derived.created, ...derived.touched])];

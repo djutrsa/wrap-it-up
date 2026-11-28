@@ -83,6 +83,52 @@ try {
   check("conversation keeps the human's words only, plus Say text", () => {
     assert.deepStrictEqual(conv.map((c) => [c.role, c.text]), [["user", "add a login page"], ["assistant", "I'll create the page, then run tests."]]);
   });
+  // --- scoping when the chat's workspace differs from / equals the target ---
+  const req = (s: string) => "[CURRENT USER REQUEST -- respond to this]\n" + s;
+  const shared = session("h2", "shared", "kirocrew", CREW_WS, [
+    L("user", { content: req("plan my private holiday") }, T(20)),
+    L("assistant", { content: "Here is a holiday plan.", operationType: "Say" }, T(21)),
+    L("user", { content: req("fix the login bug") }, T(22)),
+    L("assistant", { content: "On it.", operationType: "Say" }, T(23)),
+    L("tool_call", { toolCallId: "r", toolName: "fs_write", args: { path: "notes.md", text: "x" } }, T(24)),
+    L("tool_result", { toolCallId: "r", content: "ok", success: true }, T(25)),
+    L("tool_call", { toolCallId: "t", toolName: "execute_pwsh", args: { command: "npm test" } }, T(26)),
+    L("tool_result", { toolCallId: "t", content: "Exit Code: 1", success: true }, T(27)),
+    L("tool_call", { toolCallId: "c", toolName: "execute_pwsh", args: { command: "npm test", cwd: FOLDER } }, T(28)),
+    L("tool_result", { toolCallId: "c", content: "Exit Code: 0", success: true }, T(29)),
+  ]);
+  check("shared workspace: relative write and cwd-less command are not attributed to the target", () => {
+    const ev = transcriptToEvents(shared, FOLDER) as any[];
+    assert.ok(!ev.some((e) => e.kind === "fs.change"));
+    assert.deepStrictEqual(ev.filter((e) => e.kind === "shell.exec").map((e) => e.exitCode), [0]);
+  });
+  check("shared workspace: conversation starts at the request that led to the first touch", () => {
+    assert.deepStrictEqual(transcriptToConversation(shared, FOLDER).map((c) => c.text), ["fix the login bug", "On it."]);
+  });
+  check("no folder given: full conversation (back-compat)", () => {
+    assert.strictEqual(transcriptToConversation(shared).length, 4);
+  });
+  check("untouched folder: empty conversation", () => {
+    assert.deepStrictEqual(transcriptToConversation(shared, path.join(os.tmpdir(), "wiu-crew-nothing")), []);
+  });
+
+  const own = session("h3", "own", "kirocrew", FOLDER, [
+    L("user", { content: req("run the tests") }, T(40)),
+    L("tool_call", { toolCallId: "w", toolName: "fs_write", args: { path: "src/a.ts", text: "x" } }, T(41)),
+    L("tool_result", { toolCallId: "w", content: "ok", success: true }, T(42)),
+    L("tool_call", { toolCallId: "n", toolName: "execute_pwsh", args: { command: "npm test" } }, T(43)),
+    L("tool_result", { toolCallId: "n", content: "Exit Code: 3", success: true }, T(44)),
+    L("tool_call", { toolCallId: "e", toolName: "execute_pwsh", args: { command: "git status", cwd: path.dirname(outside) } }, T(45)),
+    L("tool_result", { toolCallId: "e", content: "Exit Code: 0", success: true }, T(46)),
+  ]);
+  check("own workspace: cwd-less command and relative write count; commands run elsewhere do not", () => {
+    const ev = transcriptToEvents(own, FOLDER) as any[];
+    assert.deepStrictEqual(ev.filter((e) => e.kind === "shell.exec").map((e) => [e.cmd, e.exitCode]), [["npm test", 3]]);
+    assert.deepStrictEqual(ev.filter((e) => e.kind === "fs.change").map((e) => e.uri), [path.join(FOLDER, "src", "a.ts")]);
+  });
+  check("own workspace: whole conversation kept", () => {
+    assert.deepStrictEqual(transcriptToConversation(own, FOLDER).map((c) => c.text), ["run the tests"]);
+  });
 } finally {
   fs.rmSync(ROOT, { recursive: true, force: true });
 }

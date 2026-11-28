@@ -84,6 +84,11 @@ function callTouches(toolName: string, args: any, want: string): boolean {
   return false;
 }
 
+// True when the chat ran inside the target (its workspace is the target or a folder under it).
+function sessionWorkspaceInTarget(workspaces: string[], want: string): boolean {
+  return workspaces.some((w) => isAncestorOrEqual(want, norm(w)));
+}
+
 function touchesFolder(file: string, want: string): boolean {
   for (const r of readRecords(file)) {
     if (r.p.type !== "tool_call") continue;
@@ -143,7 +148,17 @@ function parseExit(s: unknown): number | null {
 export function transcriptToEvents(file: string, folder?: string): WrapEvent[] {
   const events: WrapEvent[] = [];
   const want = folder ? norm(folder) : null;
-  const inScope = (p: string): boolean => !want || !path.isAbsolute(p) || isAncestorOrEqual(want, norm(p));
+  // Relative paths and cwd-less commands are relative to the SESSION's workspace, not the target.
+  // Resolve against it. Without a known workspace a relative path cannot be attributed: drop it.
+  const workspaces = want ? readMeta(file).workspaces : [];
+  const wsInTarget = !!want && sessionWorkspaceInTarget(workspaces, want);
+  // Returns the absolute path when `p` is inside the target, else null. Events carry the absolute
+  // path so a workspace that is a SUBFOLDER of the target does not leave a misleading relative path.
+  const resolveInScope = (p: string): string | null => {
+    const abs = path.isAbsolute(p) ? p : workspaces.length ? path.resolve(workspaces[0], p) : want ? null : p;
+    if (abs === null) return null;
+    return !want || isAncestorOrEqual(want, norm(abs)) ? abs : null;
+  };
 
   const calls = new Map<string, { name: string; args: any }>();
   for (const r of readRecords(file)) {
@@ -162,22 +177,24 @@ export function transcriptToEvents(file: string, folder?: string): WrapEvent[] {
       const cmd = clipCmd(String(args.command || ""));
       if (!cmd) continue;
       // Crew chats run commands in many repos. Keep only ones tied to the wrap target.
-      if (want && !callTouches(name, args, want)) continue;
+      // A command with no cwd ran in the session workspace: it counts when that workspace is the target.
+      const noCwd = !(typeof args.cwd === "string" && args.cwd);
+      if (want && !(callTouches(name, args, want) || (wsInTarget && noCwd))) continue;
       let exitCode = parseExit(p.content);
       if (exitCode === null) exitCode = p.success === false ? 1 : 0;
       const out = typeof p.content === "string" ? p.content : "";
       events.push({ t, kind: "shell.exec", cmd, exitCode, outTail: out.slice(-1200) });
     } else if (WRITE_TOOLS.has(name)) {
-      const uri = args.path;
-      if (typeof uri === "string" && uri && inScope(uri)) {
+      const uri = typeof args.path === "string" && args.path ? resolveInScope(args.path) : null;
+      if (uri) {
         events.push({ t, kind: "doc.change", uri, lang: langOf(uri), churn: 1, dirty: false });
         // fs_write may create or overwrite; reconcileGitStatus() demotes a false create later.
         const op: "create" | "change" = name === "fs_write" || name === "create_file" ? "create" : "change";
         events.push({ t, kind: "fs.change", uri, op });
       }
     } else if (/delete/i.test(name)) {
-      const uri = args.path;
-      if (typeof uri === "string" && uri && inScope(uri)) events.push({ t, kind: "fs.change", uri, op: "delete" });
+      const uri = typeof args.path === "string" && args.path ? resolveInScope(args.path) : null;
+      if (uri) events.push({ t, kind: "fs.change", uri, op: "delete" });
     }
     // reads, searches, web, MCP tools: no event.
   }
@@ -196,10 +213,20 @@ function humanText(content: string): string {
   return s.trim();
 }
 
-export function transcriptToConversation(file: string): Turn[] {
+// With `folder`, the chat is scoped to the target so talk about other projects never reaches the
+// note or the model: kept in full only when the session ran inside the target; otherwise from the
+// user turn that led to the first tool call touching the target, onward. Nothing touched -> empty.
+export function transcriptToConversation(file: string, folder?: string): Turn[] {
   const turns: Turn[] = [];
+  const want = folder ? norm(folder) : null;
+  const inTarget = !!want && sessionWorkspaceInTarget(readMeta(file).workspaces, want);
+  let startIdx = want && !inTarget ? -1 : 0; // index into `turns` where the kept slice begins
+  let lastUserIdx = 0;
   for (const r of readRecords(file)) {
     const p = r.p;
+    if (want && startIdx < 0 && p.type === "tool_call" && callTouches(String(p.toolName || ""), p.args, want)) {
+      startIdx = lastUserIdx;
+    }
     let role: "user" | "assistant" | null = null;
     let text = "";
     if (p.type === "user" && typeof p.content === "string") {
@@ -210,7 +237,8 @@ export function transcriptToConversation(file: string): Turn[] {
       text = p.content.trim();
     }
     if (!role || !text) continue;
+    if (role === "user") lastUserIdx = turns.length;
     turns.push({ t: r.ts, role, text: text.length > 4000 ? text.slice(0, 4000) : text });
   }
-  return turns;
+  return startIdx < 0 ? [] : turns.slice(startIdx);
 }

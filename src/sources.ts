@@ -15,7 +15,7 @@ export interface SessionSource {
   aliases?: string[]; // extra --source values that also select this adapter (e.g. "kiro" for both Kiro tools)
   findTranscript(folder: string): string | null;
   transcriptToEvents(file: string, folder?: string): WrapEvent[];
-  transcriptToConversation(file: string): Turn[];
+  transcriptToConversation(file: string, folder?: string): Turn[]; // `folder` lets a shared-workspace source scope the chat
 }
 
 const claudeCodeSource: SessionSource = {
