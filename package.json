@@ -80,7 +80,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "selftest": "node ./out/selftest.js",
-    "test": "tsc -p ./ && node ./out/kiro.test.js && node ./out/kiroIde.test.js && node ./out/kiroModel.test.js && node ./out/staleness.test.js && node ./out/claudeCode.test.js && node ./out/hooks.test.js && node ./out/posthumousWrap.test.js && node ./out/sessionEndWrap.test.js && node ./out/sessionOff.test.js && node ./out/enrichPending.test.js && node ./out/enrichParity.test.js && node ./out/selftest.js --check",
+    "test": "tsc -p ./ && node ./out/kiro.test.js && node ./out/kiroIde.test.js && node ./out/kiroCrew.test.js && node ./out/kiroModel.test.js && node ./out/staleness.test.js && node ./out/claudeCode.test.js && node ./out/hooks.test.js && node ./out/posthumousWrap.test.js && node ./out/sessionEndWrap.test.js && node ./out/sessionOff.test.js && node ./out/enrichPending.test.js && node ./out/enrichParity.test.js && node ./out/selftest.js --check",
     "npx:smoke": "node widget-lookfeel/desktop-widget/npx-smoke.js",
     "smoke:remote": "node widget-lookfeel/desktop-widget/remote-smoke.js",
     "smoke:polish": "node widget-lookfeel/desktop-widget/polish-smoke.js",
