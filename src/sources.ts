@@ -8,6 +8,7 @@ import { WrapEvent, Turn } from "./core/types";
 import * as claudeCode from "./claudeCode";
 import * as kiro from "./kiro";
 import * as kiroIde from "./kiroIde";
+import * as kiroCrew from "./kiroCrew";
 
 export interface SessionSource {
   name: string; // the canonical label recorded as the wrap's usedSource
@@ -40,7 +41,17 @@ const kiroIdeSource: SessionSource = {
   transcriptToConversation: kiroIde.transcriptToConversation,
 };
 
-export const SOURCES: SessionSource[] = [claudeCodeSource, kiroCliSource, kiroIdeSource];
+// Crew chats live in ~/.kiro/sessions/<hash>/sess_*/messages.jsonl. Own alias, not folded into
+// "kiro", so existing `--source kiro` behavior is unchanged. Probed by `--source auto`.
+const kiroCrewSource: SessionSource = {
+  name: "kiro-crew",
+  aliases: ["crew"],
+  findTranscript: kiroCrew.findTranscript,
+  transcriptToEvents: kiroCrew.transcriptToEvents,
+  transcriptToConversation: kiroCrew.transcriptToConversation,
+};
+
+export const SOURCES: SessionSource[] = [claudeCodeSource, kiroCliSource, kiroIdeSource, kiroCrewSource];
 
 // Format canary. A transcript that is clearly nonempty yet parses to NOTHING (no events, no
 // conversation) most likely means the tool changed its on-disk format — surface that instead of
