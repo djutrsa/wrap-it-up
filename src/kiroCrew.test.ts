@@ -76,6 +76,18 @@ try {
   check("a command naming a prefix-sharing sibling folder is not a match", () => {
     assert.ok(!transcriptToEvents(sibling, FOLDER).some((e) => e.kind === "shell.exec"));
   });
+  check("folder followed by a shell delimiter matches; folder inside a longer path does not", () => {
+    const f = session("h9", "delims", "kirocrew", CREW_WS, [
+      ...["cd " + FOLDER + ";npm test", "cd " + FOLDER + "&&npm run a", "(cd " + FOLDER + ")", "ls " + FOLDER + "|grep x",
+          "cat " + path.join("backup", FOLDER, "x.txt")].flatMap((cmd, i) => [
+        L("tool_call", { toolCallId: "k" + i, toolName: "execute_pwsh", args: { command: cmd } }, T(62 + 2 * i)),
+        L("tool_result", { toolCallId: "k" + i, content: "Exit Code: 0", success: true }, T(63 + 2 * i)),
+      ]),
+    ]);
+    const cmds = transcriptToEvents(f, FOLDER).filter((e) => e.kind === "shell.exec").map((e: any) => e.cmd);
+    assert.strictEqual(cmds.length, 4, JSON.stringify(cmds));
+    assert.ok(!cmds.some((c: string) => c.startsWith("cat ")));
+  });
   check("exit codes parsed from 'Exit Code: N'", () => {
     assert.deepStrictEqual(shells.map((s) => [s.cmd, s.exitCode]), [["npm test", 0], ["npm run build", 2]]);
   });

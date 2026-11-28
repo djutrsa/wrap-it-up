@@ -82,6 +82,17 @@ function readMeta(messages: string): { workspaces: string[]; agentMode: string }
   }
 }
 
+// Matches `want` as a whole path inside a command: not preceded by a path character (so
+// /backup/home/u/proj does not match /home/u/proj) and not followed by a name character (so proj
+// does not match proj-old). Any other next char counts as a boundary: space, quote, slash, ; & | ) etc.
+let folderReCache: { want: string; re: RegExp } | null = null;
+function folderRe(want: string): RegExp {
+  if (folderReCache && folderReCache.want === want) return folderReCache.re;
+  const re = new RegExp("(?<![\\w.\\-/\\\\])" + want.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w.\\-])");
+  folderReCache = { want, re };
+  return re;
+}
+
 // Does this tool call point INSIDE `want` (already norm'd)? Write paths, shell cwd, or a command
 // that names the folder.
 function callTouches(toolName: string, args: any, want: string): boolean {
@@ -91,8 +102,7 @@ function callTouches(toolName: string, args: any, want: string): boolean {
     if (typeof args.cwd === "string" && args.cwd && isAncestorOrEqual(want, norm(args.cwd))) return true;
     if (typeof args.command === "string" && args.command.length) {
       const c = process.platform === "win32" ? args.command.toLowerCase().replace(/\//g, "\\") : args.command;
-      const re = new RegExp(want.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s\"'\\\\/])");
-      if (re.test(c)) return true;
+      if (folderRe(want).test(c)) return true;
     }
   }
   return false;
