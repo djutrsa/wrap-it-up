@@ -39,7 +39,20 @@ const SHELL_TOOLS = new Set(["execute_pwsh", "execute_bash", "bash", "shell"]);
 
 interface Rec { ts: number; p: any }
 
+// One-entry cache: a wrap parses the same file twice (events, then conversation). Keyed on
+// path + mtime + size so a chat that grew between calls is re-read.
+let cache: { key: string; recs: Rec[] } | null = null;
+
 function readRecords(file: string): Rec[] {
+  let key = "";
+  try { const st = fs.statSync(file); key = file + "|" + st.mtimeMs + "|" + st.size; } catch { return []; }
+  if (cache && cache.key === key) return cache.recs;
+  const recs = parseRecords(file);
+  cache = { key, recs };
+  return recs;
+}
+
+function parseRecords(file: string): Rec[] {
   let data: string;
   try { data = fs.readFileSync(file, "utf8"); } catch { return []; }
   const out: Rec[] = [];
@@ -89,13 +102,33 @@ function sessionWorkspaceInTarget(workspaces: string[], want: string): boolean {
   return workspaces.some((w) => isAncestorOrEqual(want, norm(w)));
 }
 
+// Cheap pre-test, run per raw line BEFORE JSON.parse: only a tool_call line that spells the folder
+// (JSON-escaped backslashes, forward slashes, or plain) can touch it. Most lines are long system
+// prompts and tool output; skipping their parse is what keeps the scan fast.
+function mightTouch(line: string, variants: string[]): boolean {
+  if (line.indexOf('"tool_call"') < 0) return false;
+  const l = process.platform === "win32" ? line.toLowerCase() : line;
+  for (const v of variants) if (l.indexOf(v) >= 0) return true;
+  return false;
+}
+
 function touchesFolder(file: string, want: string): boolean {
-  for (const r of readRecords(file)) {
-    if (r.p.type !== "tool_call") continue;
-    if (callTouches(String(r.p.toolName || ""), r.p.args, want)) return true;
+  let data: string;
+  try { data = fs.readFileSync(file, "utf8"); } catch { return false; }
+  const variants = [want, want.replace(/\\/g, "\\\\"), want.replace(/\\/g, "/")];
+  for (const line of data.split("\n")) {
+    if (!mightTouch(line, variants)) continue;
+    let o: any;
+    try { o = JSON.parse(line); } catch { continue; }
+    const p = o && o.payload;
+    if (!p || p.type !== "tool_call") continue;
+    if (callTouches(String(p.toolName || ""), p.args, want)) return true;
   }
   return false;
 }
+
+// Newest-first sessions examined per probe. Bounds the cost for users with long history.
+const MAX_SESSIONS_SCANNED = 200;
 
 // Most-recent relevant Crew session: its workspace is the folder (or an ancestor that also touched
 // it), or any session that touched the folder. Background workers (agentMode kirocrew-lite) are skipped.
@@ -120,7 +153,7 @@ export function findTranscript(folder: string): string | null {
   }
   all.sort((a, b) => b.mtime - a.mtime);
 
-  for (const c of all) {
+  for (const c of all.slice(0, MAX_SESSIONS_SCANNED)) {
     const meta = readMeta(c.file);
     if (meta.agentMode === "kirocrew-lite") continue;
     const wsMatch = meta.workspaces.some((w) => norm(w) === want);

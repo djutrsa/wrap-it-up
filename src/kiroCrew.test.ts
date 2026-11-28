@@ -129,6 +129,32 @@ try {
   check("own workspace: whole conversation kept", () => {
     assert.deepStrictEqual(transcriptToConversation(own, FOLDER).map((c) => c.text), ["run the tests"]);
   });
+  // --- scan speed: the line pre-test must not change which sessions match ---
+  const FOLDER2 = path.join(os.tmpdir(), "wiu-crew-scan-proj");
+  const fwd = FOLDER2.replace(/\\/g, "/");
+  session("h4", "mention", "kirocrew", CREW_WS, [ // names the folder in chat text only: must NOT match
+    L("user", { content: req("look at " + FOLDER2) }, T(60)),
+    L("assistant", { content: "about " + FOLDER2, operationType: "Say" }, T(61)),
+  ]);
+  check("a chat that only MENTIONS the folder in text does not match", () => {
+    assert.strictEqual(findTranscript(FOLDER2), null);
+  });
+  const viaFwd = session("h5", "fwd", "kirocrew", CREW_WS, [
+    L("tool_call", { toolCallId: "x", toolName: "execute_pwsh", args: { command: "cd " + fwd + " && npm test" } }, T(70)),
+  ]);
+  check("a command naming the folder with forward slashes matches", () => {
+    assert.strictEqual(findTranscript(FOLDER2), viaFwd);
+  });
+  check("a malformed line is skipped, not fatal", () => {
+    fs.appendFileSync(viaFwd, "{not json " + fwd + ' "tool_call"\n');
+    assert.strictEqual(findTranscript(FOLDER2), viaFwd);
+  });
+  check("cache re-reads a chat that grew", () => {
+    const before = transcriptToEvents(viaFwd, FOLDER2).length;
+    fs.appendFileSync(viaFwd, L("tool_call", { toolCallId: "y", toolName: "execute_pwsh", args: { command: "npm run build", cwd: FOLDER2 } }, T(71)) + "\n" +
+      L("tool_result", { toolCallId: "y", content: "Exit Code: 0", success: true }, T(72)) + "\n");
+    assert.strictEqual(transcriptToEvents(viaFwd, FOLDER2).length, before + 1);
+  });
 } finally {
   fs.rmSync(ROOT, { recursive: true, force: true });
 }
