@@ -85,13 +85,13 @@ function readMeta(messages: string): { workspaces: string[]; agentMode: string }
 // that names the folder.
 function callTouches(toolName: string, args: any, want: string): boolean {
   if (!args || typeof args !== "object") return false;
-  const prefix = want.endsWith(path.sep) ? want : want + path.sep;
   if (typeof args.path === "string" && args.path && path.isAbsolute(args.path) && isAncestorOrEqual(want, norm(args.path))) return true;
   if (SHELL_TOOLS.has(toolName)) {
     if (typeof args.cwd === "string" && args.cwd && isAncestorOrEqual(want, norm(args.cwd))) return true;
     if (typeof args.command === "string" && args.command.length) {
       const c = process.platform === "win32" ? args.command.toLowerCase().replace(/\//g, "\\") : args.command;
-      if (c.indexOf(prefix) >= 0 || c.indexOf(want) >= 0) return true;
+      const re = new RegExp(want.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=$|[\\s\"'\\\\/])");
+      if (re.test(c)) return true;
     }
   }
   return false;

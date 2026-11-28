@@ -49,6 +49,13 @@ session("h1", "bg", "kirocrew-lite", CREW_WS, [
   L("tool_call", { toolCallId: "b", toolName: "fs_write", args: { path: inside("bg.ts"), text: "x" } }, T(50)),
 ]);
 
+// A command naming a sibling folder that shares the target's prefix must NOT count as touching it.
+const SIB = FOLDER + "-old";
+const sibling = session("h9", "sib", "kirocrew", CREW_WS, [
+  L("tool_call", { toolCallId: "x", toolName: "execute_pwsh", args: { command: "npm test --prefix " + SIB } }, T(60)),
+  L("tool_result", { toolCallId: "x", content: "Exit Code: 1", success: true }, T(61)),
+]);
+
 let failures = 0;
 function check(name: string, fn: () => void) {
   try { fn(); console.log("  ok   " + name); }
@@ -65,6 +72,9 @@ try {
   });
   check("findTranscript returns null for an untouched folder", () => {
     assert.strictEqual(findTranscript(path.join(os.tmpdir(), "wiu-crew-nothing")), null);
+  });
+  check("a command naming a prefix-sharing sibling folder is not a match", () => {
+    assert.ok(!transcriptToEvents(sibling, FOLDER).some((e) => e.kind === "shell.exec"));
   });
   check("exit codes parsed from 'Exit Code: N'", () => {
     assert.deepStrictEqual(shells.map((s) => [s.cmd, s.exitCode]), [["npm test", 0], ["npm run build", 2]]);
