@@ -17,6 +17,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { StringDecoder } from "string_decoder";
 import { WrapEvent, Turn } from "./core/types";
 
 function sessionsRoot(): string {
@@ -97,6 +98,25 @@ function callTouches(toolName: string, args: any, want: string): boolean {
   return false;
 }
 
+// Absolute form of a tool's path arg: as-is when absolute, else resolved against the session's
+// first workspace (Crew's cwd for relative paths). Null when it cannot be resolved.
+function absPath(p: string, workspaces: string[]): string | null {
+  if (path.isAbsolute(p)) return p;
+  return workspaces.length ? path.resolve(workspaces[0], p) : null;
+}
+
+// The one test for "this tool call touched the target", shared by session discovery, events and
+// conversation scoping so they agree. Adds relative write/delete paths (resolved against the
+// session workspace) to callTouches. Cwd-less commands are NOT counted here: they only count when
+// the whole session ran inside the target, which callers handle separately.
+function touchesTarget(toolName: string, args: any, want: string, workspaces: string[]): boolean {
+  if (callTouches(toolName, args, want)) return true;
+  if (!args || typeof args.path !== "string" || !args.path || path.isAbsolute(args.path)) return false;
+  if (!WRITE_TOOLS.has(toolName) && !/delete/i.test(toolName)) return false;
+  const abs = absPath(args.path, workspaces);
+  return abs !== null && isAncestorOrEqual(want, norm(abs));
+}
+
 // True when the chat ran inside the target (its workspace is the target or a folder under it).
 function sessionWorkspaceInTarget(workspaces: string[], want: string): boolean {
   return workspaces.some((w) => isAncestorOrEqual(want, norm(w)));
@@ -112,23 +132,71 @@ function mightTouch(line: string, variants: string[]): boolean {
   return false;
 }
 
-function touchesFolder(file: string, want: string): boolean {
-  let data: string;
-  try { data = fs.readFileSync(file, "utf8"); } catch { return false; }
-  const variants = [want, want.replace(/\\/g, "\\\\"), want.replace(/\\/g, "/")];
-  for (const line of data.split("\n")) {
-    if (!mightTouch(line, variants)) continue;
-    let o: any;
-    try { o = JSON.parse(line); } catch { continue; }
-    const p = o && o.payload;
-    if (!p || p.type !== "tool_call") continue;
-    if (callTouches(String(p.toolName || ""), p.args, want)) return true;
+// Calls `fn` for each line of `file`, reading 1 MB at a time so a huge chat is never held in memory
+// whole. Stops early when `fn` returns true (result true) or the byte `budget` runs out (result false).
+function scanLines(file: string, budget: { bytes: number }, fn: (line: string) => boolean): boolean {
+  let fd: number;
+  try { fd = fs.openSync(file, "r"); } catch { return false; }
+  try {
+    const buf = Buffer.alloc(1 << 20);
+    const dec = new StringDecoder("utf8"); // keeps a multi-byte char split across chunks intact
+    let rest = "";
+    for (;;) {
+      if (budget.bytes <= 0) return false;
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      budget.bytes -= n;
+      const parts = (rest + dec.write(buf.subarray(0, n))).split("\n");
+      rest = parts.pop() || "";
+      for (const line of parts) if (fn(line)) return true;
+    }
+    return rest ? fn(rest) : false;
+  } catch {
+    return false;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
   }
-  return false;
+}
+
+// Per-file verdicts, keyed on target + path + mtime + size, so repeat probes (wrap, then
+// regenerate) skip files that have not changed.
+const verdicts = new Map<string, boolean>();
+
+function touchesFolder(file: string, want: string, workspaces: string[], budget: { bytes: number }): boolean {
+  let st: fs.Stats;
+  try { st = fs.statSync(file); } catch { return false; }
+  if (st.size > MAX_FILE_BYTES) return false;
+  const key = want + "|" + file + "|" + st.mtimeMs + "|" + st.size;
+  const hit = verdicts.get(key);
+  if (hit !== undefined) return hit;
+  const variants = [want, want.replace(/\\/g, "\\\\"), want.replace(/\\/g, "/")];
+  // A relative write path never spells the whole target, only its part under the workspace.
+  for (const w of workspaces) {
+    const nw = norm(w);
+    if (nw !== want && isAncestorOrEqual(nw, want)) {
+      const rel = path.relative(nw, want);
+      variants.push(rel, rel.replace(/\\/g, "\\\\"), rel.replace(/\\/g, "/"));
+    }
+  }
+  const before = budget.bytes;
+  const found = scanLines(file, budget, (line) => {
+    if (!mightTouch(line, variants)) return false;
+    let o: any;
+    try { o = JSON.parse(line); } catch { return false; }
+    const p = o && o.payload;
+    return !!p && p.type === "tool_call" && touchesTarget(String(p.toolName || ""), p.args, want, workspaces);
+  });
+  // Only cache a verdict from a full read; a scan cut short by the budget proves nothing.
+  if (found || before - budget.bytes >= st.size) verdicts.set(key, found);
+  return found;
 }
 
 // Newest-first sessions examined per probe. Bounds the cost for users with long history.
 const MAX_SESSIONS_SCANNED = 200;
+// Chats larger than this are skipped by the scan (a session whose workspace IS the target still matches).
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+// Total bytes read per probe across all chats, so a folder with no Crew history returns fast.
+const MAX_SCAN_BYTES = 256 * 1024 * 1024;
 
 // Most-recent relevant Crew session: its workspace is the folder (or an ancestor that also touched
 // it), or any session that touched the folder. Background workers (agentMode kirocrew-lite) are skipped.
@@ -153,11 +221,13 @@ export function findTranscript(folder: string): string | null {
   }
   all.sort((a, b) => b.mtime - a.mtime);
 
+  const budget = { bytes: MAX_SCAN_BYTES };
   for (const c of all.slice(0, MAX_SESSIONS_SCANNED)) {
     const meta = readMeta(c.file);
     if (meta.agentMode === "kirocrew-lite") continue;
     const wsMatch = meta.workspaces.some((w) => norm(w) === want);
-    if (wsMatch || touchesFolder(c.file, want)) return c.file;
+    if (wsMatch) return c.file;
+    if (budget.bytes > 0 && touchesFolder(c.file, want, meta.workspaces, budget)) return c.file;
   }
   return null;
 }
@@ -188,7 +258,7 @@ export function transcriptToEvents(file: string, folder?: string): WrapEvent[] {
   // Returns the absolute path when `p` is inside the target, else null. Events carry the absolute
   // path so a workspace that is a SUBFOLDER of the target does not leave a misleading relative path.
   const resolveInScope = (p: string): string | null => {
-    const abs = path.isAbsolute(p) ? p : workspaces.length ? path.resolve(workspaces[0], p) : want ? null : p;
+    const abs = want ? absPath(p, workspaces) : path.isAbsolute(p) || !workspaces.length ? p : path.resolve(workspaces[0], p);
     if (abs === null) return null;
     return !want || isAncestorOrEqual(want, norm(abs)) ? abs : null;
   };
@@ -246,19 +316,25 @@ function humanText(content: string): string {
   return s.trim();
 }
 
-// With `folder`, the chat is scoped to the target so talk about other projects never reaches the
-// note or the model: kept in full only when the session ran inside the target; otherwise from the
-// user turn that led to the first tool call touching the target, onward. Nothing touched -> empty.
+// With `folder`, the chat is scoped to the target so talk about other projects does not reach the
+// note or the model. A session that ran inside the target is kept in full. Otherwise the chat is
+// split into exchanges (a user turn plus everything until the next user turn), and an exchange is
+// kept when it touched the target, or when it ran no tools and sits between two kept exchanges
+// (follow-up talk about the same work). Exchanges that only touched other places, and everything
+// before the first or after the last touching exchange, are dropped. Nothing touched -> empty.
 export function transcriptToConversation(file: string, folder?: string): Turn[] {
-  const turns: Turn[] = [];
   const want = folder ? norm(folder) : null;
-  const inTarget = !!want && sessionWorkspaceInTarget(readMeta(file).workspaces, want);
-  let startIdx = want && !inTarget ? -1 : 0; // index into `turns` where the kept slice begins
-  let lastUserIdx = 0;
+  const workspaces = want ? readMeta(file).workspaces : [];
+  const scoped = !!want && !sessionWorkspaceInTarget(workspaces, want);
+  type Ex = { turns: Turn[]; touched: boolean; tools: boolean };
+  const exs: Ex[] = [{ turns: [], touched: false, tools: false }];
   for (const r of readRecords(file)) {
     const p = r.p;
-    if (want && startIdx < 0 && p.type === "tool_call" && callTouches(String(p.toolName || ""), p.args, want)) {
-      startIdx = lastUserIdx;
+    const ex = exs[exs.length - 1];
+    if (p.type === "tool_call") {
+      ex.tools = true;
+      if (want && touchesTarget(String(p.toolName || ""), p.args, want, workspaces)) ex.touched = true;
+      continue;
     }
     let role: "user" | "assistant" | null = null;
     let text = "";
@@ -270,8 +346,18 @@ export function transcriptToConversation(file: string, folder?: string): Turn[] 
       text = p.content.trim();
     }
     if (!role || !text) continue;
-    if (role === "user") lastUserIdx = turns.length;
-    turns.push({ t: r.ts, role, text: text.length > 4000 ? text.slice(0, 4000) : text });
+    if (role === "user") exs.push({ turns: [], touched: false, tools: false });
+    exs[exs.length - 1].turns.push({ t: r.ts, role, text: text.length > 4000 ? text.slice(0, 4000) : text });
   }
-  return startIdx < 0 ? [] : turns.slice(startIdx);
+  if (!scoped) return exs.flatMap((e) => e.turns); // no folder, or the chat ran inside the target
+  const first = exs.findIndex((e) => e.touched);
+  if (first < 0) return [];
+  let last = first;
+  for (let i = exs.length - 1; i > first; i--) if (exs[i].touched) { last = i; break; }
+  const out: Turn[] = [];
+  for (let i = first; i <= last; i++) {
+    const e = exs[i];
+    if (e.touched || !e.tools) out.push(...e.turns);
+  }
+  return out;
 }

@@ -165,6 +165,59 @@ try {
       L("tool_result", { toolCallId: "y", content: "Exit Code: 0", success: true }, T(72)) + "\n");
     assert.strictEqual(transcriptToEvents(viaFwd, FOLDER2).length, before + 1);
   });
+  // --- conversation scoping: later talk about another project is dropped ---
+  const OTHER = path.join(os.tmpdir(), "wiu-crew-private-proj");
+  const drift = session("h6", "drift", "kirocrew", CREW_WS, [
+    L("user", { content: req("fix the login bug") }, T(80)),
+    L("tool_call", { toolCallId: "d1", toolName: "fs_write", args: { path: inside("login.ts"), text: "x" } }, T(81)),
+    L("user", { content: req("thanks, looks good") }, T(82)),
+    L("assistant", { content: "Glad it works.", operationType: "Say" }, T(83)),
+    L("user", { content: req("now add tests") }, T(84)),
+    L("tool_call", { toolCallId: "d2", toolName: "fs_write", args: { path: inside("login.test.ts"), text: "x" } }, T(85)),
+    L("user", { content: req("work on my secret side project") }, T(86)),
+    L("tool_call", { toolCallId: "d3", toolName: "fs_write", args: { path: path.join(OTHER, "a.ts"), text: "x" } }, T(87)),
+    L("user", { content: req("what should I name it?") }, T(88)),
+  ]);
+  check("shared workspace: exchanges about other projects after the work are dropped", () => {
+    assert.deepStrictEqual(transcriptToConversation(drift, FOLDER).map((c) => c.text),
+      ["fix the login bug", "thanks, looks good", "Glad it works.", "now add tests"]);
+  });
+  const between = session("h6", "between", "kirocrew", CREW_WS, [
+    L("user", { content: req("fix the login bug") }, T(90)),
+    L("tool_call", { toolCallId: "b1", toolName: "fs_write", args: { path: inside("login.ts"), text: "x" } }, T(91)),
+    L("user", { content: req("side project quick fix") }, T(92)),
+    L("tool_call", { toolCallId: "b2", toolName: "fs_write", args: { path: path.join(OTHER, "b.ts"), text: "x" } }, T(93)),
+    L("user", { content: req("back to login: add tests") }, T(94)),
+    L("tool_call", { toolCallId: "b3", toolName: "fs_write", args: { path: inside("t.ts"), text: "x" } }, T(95)),
+  ]);
+  check("shared workspace: an exchange that only touched another project is dropped mid-chat", () => {
+    assert.deepStrictEqual(transcriptToConversation(between, FOLDER).map((c) => c.text), ["fix the login bug", "back to login: add tests"]);
+  });
+
+  // --- relative paths: a parent workspace's relative write counts everywhere ---
+  const PARENT = path.dirname(FOLDER);
+  const relPath = path.join(path.basename(FOLDER), "rel.ts");
+  const rel = session("h7", "rel", "kirocrew", PARENT, [
+    L("user", { content: req("edit via relative path") }, T(100)),
+    L("tool_call", { toolCallId: "r1", toolName: "fs_write", args: { path: relPath, text: "x" } }, T(101)),
+    L("tool_result", { toolCallId: "r1", content: "ok", success: true }, T(102)),
+  ]);
+  check("parent workspace: relative write yields events AND the conversation", () => {
+    assert.ok(transcriptToEvents(rel, FOLDER).some((e) => e.kind === "fs.change"));
+    assert.deepStrictEqual(transcriptToConversation(rel, FOLDER).map((c) => c.text), ["edit via relative path"]);
+  });
+
+  // --- scan limits ---
+  const FOLDER3 = path.join(os.tmpdir(), "wiu-crew-big-proj");
+  const big = session("h8", "big", "kirocrew", CREW_WS, [
+    L("tool_call", { toolCallId: "g", toolName: "execute_pwsh", args: { command: "npm test", cwd: FOLDER3 } }, T(110)),
+  ]);
+  check("a chat whose touch sits after a chunk boundary is still found", () => {
+    // Pad with > 1 MB of lines before the touch so the match is in a later read chunk.
+    const pad = Array.from({ length: 1200 }, (_, i) => L("assistant", { content: "é".repeat(500), operationType: "Say" }, T(109))).join("\n");
+    fs.writeFileSync(big, pad + "\n" + fs.readFileSync(big, "utf8"));
+    assert.strictEqual(findTranscript(FOLDER3), big);
+  });
 } finally {
   fs.rmSync(ROOT, { recursive: true, force: true });
 }
